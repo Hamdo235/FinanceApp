@@ -90,18 +90,38 @@
      ====================================================================== */
   const STORAGE_KEY = 'budget.v1';
 
-  const DEFAULT_CATEGORIES = () => [
+  /* Catégories proposées dans l'assistant de configuration.
+     `suggest` = montant proposé quand on active la catégorie. */
+  const CATEGORY_SUGGESTIONS = [
+    { id: 'food', name: 'Nourriture (midi)', emoji: '🍛', color: '#30d158', period: 'day', suggest: 1000, quickLabel: 'Midi' },
+    { id: 'moto', name: 'Moto (carburant)', emoji: '🛵', color: '#0a84ff', period: 'week', suggest: 2000, quickLabel: 'Essence' },
+    { id: 'oil', name: 'Vidange', emoji: '🛢️', color: '#ff9f0a', period: 'month', suggest: 4000, quickLabel: 'Vidange', reminder: true },
+    { id: 'perso', name: 'Besoins perso', emoji: '🛍️', color: '#bf5af2', period: 'month', suggest: 10000 },
+    { id: 'transport', name: 'Transport', emoji: '🚕', color: '#ffd60a', period: 'month', suggest: 5000 },
+    { id: 'rent', name: 'Loyer', emoji: '🏠', color: '#ac8e68', period: 'month', suggest: 25000 },
+    { id: 'bills', name: 'Eau & électricité', emoji: '💡', color: '#64d2ff', period: 'month', suggest: 7000 },
+    { id: 'phone', name: 'Crédit & internet', emoji: '📱', color: '#5e5ce6', period: 'month', suggest: 3000 },
+    { id: 'health', name: 'Santé', emoji: '💊', color: '#ff375f', period: 'month', suggest: 3000 },
+    { id: 'fun', name: 'Sorties', emoji: '🎉', color: '#ff9f0a', period: 'month', suggest: 5000 },
+    { id: 'misc', name: 'Divers', emoji: '📦', color: '#8e8e93', period: 'none', suggest: 0 },
+  ];
+
+  /** Configuration d'exemple (bouton « Utiliser l'exemple » de l'assistant). */
+  const EXAMPLE_CATEGORIES = () => [
     { id: 'food', name: 'Nourriture (midi)', emoji: '🍛', color: '#30d158', period: 'day', amount: 1000, quick: { label: 'Midi', amount: 1000 } },
     { id: 'moto', name: 'Moto (carburant)', emoji: '🛵', color: '#0a84ff', period: 'week', amount: 2000, quick: { label: 'Essence', amount: 2000 } },
     { id: 'oil', name: 'Vidange', emoji: '🛢️', color: '#ff9f0a', period: 'month', amount: 4000, quick: { label: 'Vidange', amount: 4000 }, reminder: true },
     { id: 'perso', name: 'Besoins perso', emoji: '🛍️', color: '#bf5af2', period: 'month', amount: 10000 },
+    { id: 'misc', name: 'Divers', emoji: '📦', color: '#8e8e93', period: 'none', amount: 0 },
   ];
+  const EXAMPLE_ALLOCATIONS = () => [{ id: 'mom', name: 'Maman', emoji: '💝', amount: 50000 }];
 
   const DEFAULT_STATE = () => ({
-    version: 1,
+    version: 2,
     settings: {
-      salary: 150000,
-      mom: 50000,
+      setupDone: false,       // false → l'assistant de configuration s'ouvre
+      salary: 0,              // salaire mensuel par défaut
+      allocations: [],        // mises de côté fixes : [{ id, name, emoji, amount }] (ex. Maman)
       theme: 'auto',          // auto | dark | light
       liteGlass: false,
       reduceMotion: false,
@@ -109,9 +129,12 @@
       oilReminder: true,
       backupReminder: true,
     },
-    categories: DEFAULT_CATEGORIES(),
-    expenses: [],             // { id, amount, catId, note, date: 'YYYY-MM-DD', createdAt }
-    months: {},               // 'YYYY-MM' → instantané de la config du mois
+    categories: [],
+    // Mouvements : dépenses { id, amount, catId, note, date, createdAt }
+    // et revenus en plus { id, kind: 'income', amount, note, date, createdAt }
+    expenses: [],
+    months: {},               // 'YYYY-MM' → instantané de la config du mois (mois passés)
+    monthOverrides: {},       // 'YYYY-MM' → { salary, alloc: { id: montant } } (valeurs propres à un mois)
     meta: { lastBackup: 0, backupDismissed: '', createdAt: Date.now() },
   });
 
@@ -126,16 +149,32 @@
     }
   }
 
+  /** Ancien format (v1) : un seul champ « mom » → liste de mises de côté. */
+  const momToAllocations = (mom) => (mom > 0 ? [{ id: 'mom', name: 'Maman', emoji: '💝', amount: Number(mom) }] : []);
+
   /** Complète un état partiel (anciennes versions, import) avec les valeurs par défaut. */
   function normalize(data) {
     const d = DEFAULT_STATE();
     const s = data && typeof data === 'object' ? data : {};
+    const old = s.settings || {};
+    const settings = { ...d.settings, ...old };
+    // Une sauvegarde existante = configuration déjà faite
+    if (old.setupDone === undefined) settings.setupDone = !!s.settings;
+    // v1 → v2 : « mom » devient une mise de côté (50 000 F était la valeur par défaut en v1)
+    if (!Array.isArray(old.allocations)) settings.allocations = s.settings ? momToAllocations(old.mom ?? 50000) : [];
+    if (old.salary === undefined && s.settings) settings.salary = 150000;
+    delete settings.mom;
+    const months = s.months && typeof s.months === 'object' ? s.months : {};
+    for (const m of Object.values(months)) {
+      if (m && !Array.isArray(m.allocations)) { m.allocations = momToAllocations(m.mom); delete m.mom; }
+    }
     return {
-      version: 1,
-      settings: { ...d.settings, ...(s.settings || {}) },
-      categories: Array.isArray(s.categories) ? s.categories : d.categories,
+      version: 2,
+      settings,
+      categories: Array.isArray(s.categories) ? s.categories : (s.settings ? EXAMPLE_CATEGORIES() : []),
       expenses: Array.isArray(s.expenses) ? s.expenses.filter((e) => e && e.id && e.date && Number(e.amount) > 0) : [],
-      months: s.months && typeof s.months === 'object' ? s.months : {},
+      months,
+      monthOverrides: s.monthOverrides && typeof s.monthOverrides === 'object' ? s.monthOverrides : {},
       meta: { ...d.meta, ...(s.meta || {}) },
     };
   }
@@ -157,9 +196,10 @@
      3. CALCULS
      ====================================================================== */
 
-  /** Budget mensuel d'une catégorie pour un mois donné. */
+  /** Budget mensuel d'une catégorie pour un mois donné (0 = « sans budget »). */
   function catBudget(cat, key) {
     const a = Number(cat.amount) || 0;
+    if (cat.period === 'none') return 0;
     if (cat.period === 'day') return a * daysInMonth(key);
     if (cat.period === 'week') return a * WEEKS_PER_MONTH;
     return a;
@@ -169,16 +209,28 @@
   function buildMonthConfig(key) {
     return {
       salary: Number(state.settings.salary) || 0,
-      mom: Number(state.settings.mom) || 0,
+      allocations: state.settings.allocations.map((a) => ({ ...a, amount: Number(a.amount) || 0 })),
       cats: state.categories.map((c) => ({ ...c, budget: catBudget(c, key) })),
       createdAt: Date.now(),
     };
   }
 
-  /** Config d'un mois : le mois courant suit toujours les réglages, les mois passés gardent leur instantané. */
+  const isIncome = (e) => e.kind === 'income';
+  const expensesOf = (key) => state.expenses.filter((e) => !isIncome(e) && e.date.startsWith(key));
+  const incomesOf = (key) => state.expenses.filter((e) => isIncome(e) && e.date.startsWith(key));
+  const sum = (arr) => arr.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  /** Config d'un mois : base (réglages pour le mois courant, instantané pour les
+      mois passés) + valeurs propres au mois (salaire, mises de côté) + revenus en plus. */
   function monthConfig(key) {
-    if (key === monthKeyOf()) return buildMonthConfig(key);
-    return state.months[key] || buildMonthConfig(key);
+    const base = key === monthKeyOf() ? buildMonthConfig(key) : (state.months[key] || buildMonthConfig(key));
+    const ov = state.monthOverrides[key] || {};
+    const allocations = (base.allocations || []).map((a) => ({
+      ...a, amount: ov.alloc && ov.alloc[a.id] != null ? Number(ov.alloc[a.id]) : a.amount,
+    }));
+    const salary = ov.salary != null ? Number(ov.salary) : base.salary;
+    const extra = sum(incomesOf(key));
+    return { ...base, salary, allocations, extra, income: salary + extra, custom: !!(ov.salary != null || ov.alloc) };
   }
 
   /** Crée automatiquement le mois courant (le 1er) avec la même config. Renvoie true si nouveau. */
@@ -196,14 +248,33 @@
   }
 
   const totalBudget = (conf) => conf.cats.reduce((s, c) => s + c.budget, 0);
-  const bankOf = (conf) => conf.salary - conf.mom - totalBudget(conf);
-  const expensesOf = (key) => state.expenses.filter((e) => e.date.startsWith(key));
-  const sum = (arr) => arr.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const allocTotal = (conf) => conf.allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+  /** Banque prévue = revenus − mises de côté − budgets */
+  const bankOf = (conf) => conf.income - allocTotal(conf) - totalBudget(conf);
 
   function spentByCat(key) {
     const map = {};
     for (const e of expensesOf(key)) map[e.catId] = (map[e.catId] || 0) + Number(e.amount);
     return map;
+  }
+
+  /** Dépenses d'un mois réparties : dans un budget / hors budget (catégories libres ou supprimées). */
+  function spendSplit(key, conf = monthConfig(key)) {
+    const map = spentByCat(key);
+    let inBudget = 0, outBudget = 0, over = 0;
+    for (const [id, v] of Object.entries(map)) {
+      const c = conf.cats.find((x) => x.id === id);
+      if (c && c.budget > 0) { inBudget += v; over += Math.max(0, v - c.budget); } else outBudget += v;
+    }
+    return { map, inBudget, outBudget, over, total: inBudget + outBudget };
+  }
+
+  /** Ce qui reste pour la banque : prévu pour le mois en cours (budgets non
+      dépensés réservés), réel pour les mois terminés. */
+  function bankActual(key, conf = monthConfig(key)) {
+    const sp = spendSplit(key, conf);
+    if (key === monthKeyOf()) return bankOf(conf) - sp.outBudget - sp.over;
+    return conf.income - allocTotal(conf) - sp.total;
   }
 
   /** Retrouve une catégorie : config du mois → réglages → n'importe quel ancien mois. */
@@ -212,7 +283,7 @@
     let c = conf && conf.cats.find((x) => x.id === id);
     if (!c) c = state.categories.find((x) => x.id === id);
     if (!c) for (const m of Object.values(state.months)) { c = (m.cats || []).find((x) => x.id === id); if (c) break; }
-    return c || { id, name: 'Catégorie supprimée', emoji: '❔', color: '#8e8e93', period: 'month', amount: 0 };
+    return c || { id, name: 'Catégorie supprimée', emoji: '❔', color: '#8e8e93', period: 'none', amount: 0 };
   }
 
   /** Liste des mois connus (du premier mois utilisé au mois courant). */
@@ -226,15 +297,15 @@
     return out;
   }
 
-  /** Épargne cumulée : maman + banque, pour tous les mois depuis le début. */
+  /** Épargne cumulée : mises de côté + banque, pour tous les mois depuis le début. */
   function savingsTotal() {
-    let mom = 0, bank = 0;
+    let alloc = 0, bank = 0;
     for (const k of knownMonths()) {
       const conf = monthConfig(k);
-      mom += conf.mom;
-      bank += Math.max(0, bankOf(conf));
+      alloc += allocTotal(conf);
+      bank += Math.max(0, bankActual(k, conf));
     }
-    return { mom, bank, total: mom + bank };
+    return { alloc, bank, total: alloc + bank };
   }
 
   /** Statut d'un ratio dépensé/budget : ok < 80 % ≤ warn ≤ 100 % < over */
@@ -514,10 +585,12 @@
 
   function expenseRow(e, { showDay = false } = {}) {
     const key = e.date.slice(0, 7);
-    const c = findCat(e.catId, key);
+    const inc = isIncome(e);
+    const c = inc ? { name: e.note || 'Revenu en plus', emoji: '💰', color: '#30d158' } : findCat(e.catId, key);
+    const note = inc ? 'Revenu en plus' : e.note;
     const sub = showDay
-      ? dayLabel(e.date) + (e.note ? ' · ' + e.note : '')
-      : (e.note || (e.createdAt ? fmtTime.format(new Date(e.createdAt)) : ''));
+      ? dayLabel(e.date) + (note ? ' · ' + note : '')
+      : (note || (e.createdAt ? fmtTime.format(new Date(e.createdAt)) : ''));
     return `<div class="exp" data-id="${esc(e.id)}">
       <div class="exp-actions">
         <button class="edit" data-action="edit-exp" data-id="${esc(e.id)}" aria-label="Modifier">
@@ -528,7 +601,7 @@
       <div class="exp-main" data-action="open-exp" data-id="${esc(e.id)}">
         <div class="exp-emoji" style="--c:${esc(c.color)}">${esc(c.emoji)}</div>
         <div class="exp-text"><b>${esc(c.name)}</b><span>${esc(sub)}</span></div>
-        <div class="exp-amount num">−${fmt(e.amount)}</div>
+        <div class="exp-amount num ${inc ? 'pos' : ''}">${inc ? '+' : '−'}${fmt(e.amount)}</div>
       </div>
     </div>`;
   }
@@ -563,13 +636,14 @@
     const now = new Date();
     const conf = monthConfig(key);
     const budget = totalBudget(conf);
-    const spentMap = spentByCat(key);
-    const spent = sum(expensesOf(key));
+    const sp = spendSplit(key, conf);
+    const spentMap = sp.map;
+    const spent = sp.inBudget;            // dépenses comptées dans les budgets
     const left = budget - spent;
     const ratio = budget ? spent / budget : 0;
     const dim = daysInMonth(key);
     const daysLeft = dim - now.getDate() + 1;
-    const bank = bankOf(conf);
+    const bank = bankActual(key, conf);
 
     $('#home-date').textContent = fmtDay.format(now);
     $('#home-title').textContent = cap(fmtMonthOnly.format(now));
@@ -588,6 +662,7 @@
       <div class="hero-sub">${left >= 0
         ? `soit <b class="num">${fmt(Math.floor(perDay))}</b> par jour pendant ${daysLeft} jour${daysLeft > 1 ? 's' : ''}`
         : `Budget dépassé de <b class="num">${fmt(-left)}</b>`}</div>
+      ${sp.outBudget > 0 ? `<div class="hero-sub" style="font-size:13px;margin-top:2px">+ <b class="num">${fmt(sp.outBudget)}</b> de dépenses hors budget (pris sur la banque)</div>` : ''}
       <div class="hero-bar ${st === 'ok' ? '' : st}" role="progressbar" aria-valuenow="${Math.round(ratio * 100)}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${clamp(ratio, 0, 1)}"></i></div>
       <div class="stats">
         <div class="stat"><b class="num">${fmt(spent)}</b><span>Dépensé</span></div>
@@ -598,7 +673,7 @@
 
     /* --- Bannières --- */
     const banners = [];
-    const overCats = conf.cats.filter((c) => (spentMap[c.id] || 0) > c.budget && (spentMap[c.id] || 0) > 0);
+    const overCats = conf.cats.filter((c) => c.budget > 0 && (spentMap[c.id] || 0) > c.budget);
     if (overCats.length) {
       const c0 = overCats[0];
       banners.push(`<div class="banner glass danger reveal" ${R()} role="alert">
@@ -646,24 +721,28 @@
       </section>`;
     }
 
-    /* --- Répartition du salaire --- */
-    const spentShown = Math.min(spent, budget);
-    const leftShown = Math.max(0, budget - spent);
+    /* --- Répartition des revenus (touchez pour modifier les montants du mois) --- */
+    const allocSum = allocTotal(conf);
+    const leftShown = conf.cats.reduce((t, c) => t + Math.max(0, c.budget - (spentMap[c.id] || 0)), 0);
+    const allocLabel = conf.allocations.length === 1 ? conf.allocations[0].name : 'Mises de côté';
     const parts = [
-      { label: 'Maman', v: conf.mom, c: 'var(--c-mom)' },
+      { label: allocLabel, v: allocSum, c: 'var(--c-mom)' },
       { label: 'Banque', v: Math.max(0, bank), c: 'var(--c-bank)' },
-      { label: 'Dépensé', v: spentShown, c: 'var(--c-spent)' },
+      { label: 'Dépensé', v: sp.total, c: 'var(--c-spent)' },
       { label: 'Restant', v: leftShown, c: 'var(--c-left)' },
     ];
-    const totalParts = parts.reduce((s, p) => s + p.v, 0) || 1;
-    html += `<section class="card glass reveal" ${R()}>
-      <div class="row"><div class="card-label">Répartition du salaire</div><div class="card-label num">${fmt(conf.salary)}</div></div>
-      <div class="seg-bar" role="img" aria-label="${parts.map((p) => `${p.label} ${fmt(p.v)}`).join(', ')}">
+    const totalParts = parts.reduce((t, p) => t + p.v, 0) || 1;
+    html += `<section class="card glass reveal pressable" ${R()} data-action="edit-month" data-key="${key}" role="button" aria-label="Modifier les montants de ce mois">
+      <div class="row"><div class="card-label">Revenus de ${esc(fmtMonthOnly.format(now))}${conf.custom ? ' · modifiés' : ''}</div>
+        <div class="card-label num">${fmt(conf.income)} <span class="edit-hint">Modifier</span></div></div>
+      ${conf.extra > 0 ? `<div class="hero-sub" style="font-size:12px;margin-top:2px">Salaire ${fmt(conf.salary)} + revenus en plus ${fmt(conf.extra)}</div>` : ''}
+      <div class="seg-bar" role="img" aria-label="${parts.map((p) => `${esc(p.label)} ${fmt(p.v)}`).join(', ')}">
         ${parts.filter((p) => p.v > 0).map((p, j) => `<i style="--f:${p.v};background:${p.c};animation-delay:${j * 60}ms"></i>`).join('')}
       </div>
       <div class="legend">
-        ${parts.map((p) => `<div class="legend-item"><span class="dot" style="background:${p.c}"></span><div><b class="num">${fmt(p.v)}</b><span>${p.label} · ${Math.round((p.v / totalParts) * 100)} %</span></div></div>`).join('')}
+        ${parts.map((p) => `<div class="legend-item"><span class="dot" style="background:${p.c}"></span><div><b class="num">${fmt(p.v)}</b><span>${esc(p.label)} · ${Math.round((p.v / totalParts) * 100)} %</span></div></div>`).join('')}
       </div>
+      ${conf.allocations.length > 1 ? `<div class="hero-sub" style="font-size:12px;margin-top:10px">${conf.allocations.map((x) => `${esc(x.emoji)} ${esc(x.name)} <b class="num">${fmt(x.amount)}</b>`).join(' · ')}</div>` : ''}
     </section>`;
 
     /* --- Catégories --- */
@@ -671,7 +750,8 @@
     const wk = weekRange(now);
     for (const c of conf.cats) {
       const s = spentMap[c.id] || 0;
-      const r = c.budget ? s / c.budget : (s > 0 ? 2 : 0);
+      const free = !(c.budget > 0);   // catégorie libre, sans budget
+      const r = free ? 0 : s / c.budget;
       const cst = statusOf(r);
       const rest = c.budget - s;
       let extra = '';
@@ -684,16 +764,20 @@
       html += `<button class="cat-card glass pressable reveal ${cst === 'over' ? 'is-over' : ''}" ${R()} data-action="quick-cat" data-cat="${esc(c.id)}" aria-label="${esc(c.name)} : ${fmt(s)} sur ${fmt(c.budget)}">
         <div class="cat-card-top">
           <div class="ring-wrap">${ringSVG('cat-' + c.id, r)}<div class="ring-emoji">${esc(c.emoji)}</div></div>
-          <span class="cat-pct num ${cst}">${cst === 'over' ? '⚠︎ ' : ''}${Math.round(r * 100)} %</span>
+          ${free ? '<span class="cat-pct">Libre</span>' : `<span class="cat-pct num ${cst}">${cst === 'over' ? '⚠︎ ' : ''}${Math.round(r * 100)} %</span>`}
         </div>
         <div>
           <div class="cat-name">${esc(c.name)}</div>
-          <div class="cat-nums"><b class="num">${fmtNum(s)}</b> / ${fmt(c.budget)}</div>
+          <div class="cat-nums">${free ? `<b class="num">${fmt(s)}</b> dépensés` : `<b class="num">${fmtNum(s)}</b> / ${fmt(c.budget)}`}</div>
           ${extra}
         </div>
-        <div class="cat-left num ${rest < 0 ? 'neg' : 'pos'}">${rest < 0 ? 'Dépassé de ' + fmt(-rest) : 'Reste ' + fmt(rest)}</div>
+        <div class="cat-left num ${free ? 'muted' : rest < 0 ? 'neg' : 'pos'}">${free ? 'Sans budget' : rest < 0 ? 'Dépassé de ' + fmt(-rest) : 'Reste ' + fmt(rest)}</div>
       </button>`;
     }
+    html += `<button class="cat-card cat-add glass pressable reveal" ${R()} data-action="add-cat" aria-label="Ajouter une catégorie">
+        <span class="cat-add-plus">＋</span><span class="cat-name">Nouvelle catégorie</span>
+        <span class="cat-nums">Loyer, santé, sorties…</span>
+      </button>`;
     html += '</div>';
 
     /* --- Épargne cumulée --- */
@@ -703,7 +787,7 @@
         <div>
           <div class="card-label">Total épargné (tous les mois)</div>
           <div class="big">${countHTML('home-savings', sv.total)}<small style="font-size:18px;opacity:.7"> F</small></div>
-          <div class="hero-sub" style="font-size:13px">Maman <b class="num">${fmt(sv.mom)}</b> · Banque <b class="num">${fmt(sv.bank)}</b></div>
+          <div class="hero-sub" style="font-size:13px">${esc(allocLabel)} <b class="num">${fmt(sv.alloc)}</b> · Banque <b class="num">${fmt(sv.bank)}</b></div>
         </div>
         <div class="savings-icon">🏦</div>
       </div>
@@ -711,7 +795,7 @@
 
     /* --- Dernières dépenses --- */
     const recent = [...state.expenses].sort(byDateDesc).slice(0, 5);
-    html += `<div class="section-title reveal" ${R()}><span>Dernières dépenses</span>${recent.length ? '<button class="link" data-action="goto-history">Tout voir</button>' : ''}</div>`;
+    html += `<div class="section-title reveal" ${R()}><span>Derniers mouvements</span>${recent.length ? '<button class="link" data-action="goto-history">Tout voir</button>' : ''}</div>`;
     html += recent.length
       ? `<div class="list glass reveal" ${R()}>${recent.map((e) => expenseRow(e, { showDay: true })).join('')}</div>`
       : `<div class="card glass empty reveal" ${R()}><div class="empty-emoji">🪙</div><b>Aucune dépense</b>Touchez <b style="display:inline">+</b> pour ajouter votre première dépense.</div>`;
@@ -739,7 +823,8 @@
     usedIds.forEach((id) => { if (!cats.find((c) => c.id === id)) cats.push(findCat(id, key)); });
     $('#history-filters').innerHTML =
       `<button class="chip ${!ui.histCat ? 'is-on' : ''}" data-action="hist-cat" data-cat="">Toutes</button>` +
-      cats.map((c) => `<button class="chip ${ui.histCat === c.id ? 'is-on' : ''}" style="--c:${esc(c.color)}" data-action="hist-cat" data-cat="${esc(c.id)}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('');
+      cats.map((c) => `<button class="chip ${ui.histCat === c.id ? 'is-on' : ''}" style="--c:${esc(c.color)}" data-action="hist-cat" data-cat="${esc(c.id)}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('') +
+      (incomesOf(key).length ? `<button class="chip ${ui.histCat === '__income' ? 'is-on' : ''}" style="--c:#30d158" data-action="hist-cat" data-cat="__income">💰 Revenus</button>` : '');
 
     renderHistoryList();
   }
@@ -747,11 +832,12 @@
   function renderHistoryList() {
     const key = ui.histMonth;
     const q = ui.histQuery.trim().toLowerCase();
-    let list = expensesOf(key);
-    if (ui.histCat) list = list.filter((e) => e.catId === ui.histCat);
+    let list = state.expenses.filter((e) => e.date.startsWith(key));
+    if (ui.histCat === '__income') list = list.filter(isIncome);
+    else if (ui.histCat) list = list.filter((e) => e.catId === ui.histCat);
     if (q) {
       list = list.filter((e) => {
-        const c = findCat(e.catId, key);
+        const c = isIncome(e) ? { name: 'revenu' } : findCat(e.catId, key);
         return (e.note || '').toLowerCase().includes(q) || c.name.toLowerCase().includes(q) ||
           String(e.amount).includes(q.replace(/\s/g, ''));
       });
@@ -766,10 +852,13 @@
     }
     const groups = new Map();
     for (const e of list) { if (!groups.has(e.date)) groups.set(e.date, []); groups.get(e.date).push(e); }
-    let html = `<div class="row" style="padding:2px 6px 6px"><span class="muted" style="font-size:13px">${list.length} dépense${list.length > 1 ? 's' : ''}</span><b class="num" style="font-size:15px">${fmt(sum(list))}</b></div>`;
+    const outs = list.filter((e) => !isIncome(e)), ins = list.filter(isIncome);
+    let html = `<div class="row" style="padding:2px 6px 6px"><span class="muted" style="font-size:13px">${list.length} mouvement${list.length > 1 ? 's' : ''}</span>
+      <b class="num" style="font-size:15px">${outs.length ? '−' + fmt(sum(outs)) : ''}${ins.length ? ` <span class="pos">+${fmt(sum(ins))}</span>` : ''}</b></div>`;
     for (const [date, items] of groups) {
+      const dayOut = sum(items.filter((e) => !isIncome(e)));
       html += `<div class="day-group">
-        <div class="day-head glass"><span>${esc(dayLabel(date))}</span><span class="num">${fmt(sum(items))}</span></div>
+        <div class="day-head glass"><span>${esc(dayLabel(date))}</span><span class="num">${dayOut ? fmt(dayOut) : ''}</span></div>
         <div class="list glass">${items.map((e) => expenseRow(e)).join('')}</div>
       </div>`;
     }
@@ -815,7 +904,7 @@
       const exps = expensesOf(k);
       const spent = sum(exps);
       const ratio = budget ? spent / budget : 0;
-      const saved = conf.mom + Math.max(0, bankOf(conf));
+      const saved = allocTotal(conf) + Math.max(0, bankActual(k, conf));
       const isCur = k === cur;
       const unspent = budget - spent;
       const spentMap = spentByCat(k);
@@ -852,13 +941,19 @@
         <div class="mini-cats">
           ${conf.cats.map((c) => {
             const s = spentMap[c.id] || 0;
-            const r = c.budget ? s / c.budget : 0;
+            if (!(c.budget > 0)) {
+              return s ? `<div class="mini-cat"><span>${esc(c.emoji)}</span><span style="font-size:12px">${esc(c.name)} · sans budget</span><span class="num">${fmtNum(s)}</span></div>` : '';
+            }
+            const r = s / c.budget;
             return `<div class="mini-cat"><span style="color:inherit">${esc(c.emoji)}</span>
               <div class="mini-track"><i style="--p:${clamp(r, 0, 1)};background:${r > 1 ? 'var(--red)' : esc(c.color)}"></i></div>
               <span class="num">${fmtNum(s)} / ${fmtNum(c.budget)}</span></div>`;
           }).join('')}
         </div>
         ${!isCur ? `<div class="hero-sub" style="font-size:13px">${unspent >= 0 ? `Non dépensé : <b class="num pos">+${fmt(unspent)}</b>` : `Dépassement : <b class="num neg">${fmt(unspent)}</b>`}</div>` : ''}
+        <button class="month-edit pressable" data-action="edit-month" data-key="${k}">
+          <span>Revenus <b class="num">${fmt(conf.income)}</b> · ${esc(conf.allocations.map((a) => a.name).join(', ') || 'aucune mise de côté')}</span>
+          <span class="edit-hint">Modifier</span></button>
       </section>`;
     }
     root.innerHTML = html;
@@ -873,7 +968,7 @@
     const conf = monthConfig(key);
     const budget = totalBudget(conf);
     const bank = bankOf(conf);
-    const periodTxt = { day: '/ jour', week: '/ semaine', month: '/ mois' };
+    const periodTxt = { day: '/ jour', week: '/ semaine', month: '/ mois', none: '· sans budget' };
     const themeIdx = { auto: 0, dark: 1, light: 2 }[s.theme] ?? 0;
 
     const icon = (bg, inner) => `<span class="cell-icon" style="background:${bg}">${inner}</span>`;
@@ -884,22 +979,36 @@
       </label>`;
 
     const html = `
-      <div class="group-title">Revenus</div>
+      <div class="group-title">Ce mois-ci</div>
       <div class="group glass">
-        <button class="cell" data-action="edit-salary">${icon('linear-gradient(145deg,#30d158,#0a9e3f)', '💰')}
-          <span class="cell-text"><b>Salaire mensuel</b></span><span class="cell-value num">${fmt(s.salary)}</span>${chevron}</button>
-        <button class="cell" data-action="edit-mom">${icon('linear-gradient(145deg,#ff6fa8,#e0306f)', '💝')}
-          <span class="cell-text"><b>Épargne maman</b></span><span class="cell-value num">${fmt(s.mom)}</span>${chevron}</button>
+        <button class="cell" data-action="edit-month" data-key="${key}">${icon('linear-gradient(145deg,#ff9f0a,#ff6a00)', '🗓️')}
+          <span class="cell-text"><b>Montants de ${esc(fmtMonthOnly.format(new Date()))}</b><span>${conf.custom ? 'Personnalisés pour ce mois' : 'Salaire, mises de côté de ce mois'}</span></span>
+          <span class="cell-value num">${fmt(conf.income)}</span>${chevron}</button>
         <div class="cell computed">${icon('linear-gradient(145deg,#4f8ef5,#2f5fd6)', '🏦')}
           <span class="cell-text"><b>Banque</b><span>Calcul automatique</span></span><span class="cell-value num ${bank < 0 ? 'neg' : ''}">${fmt(bank)}</span></div>
       </div>
-      <div class="group-foot">Banque = salaire − maman − budgets = ${fmt(s.salary)} − ${fmt(s.mom)} − ${fmt(budget)}${bank < 0 ? ' ⚠️ Les budgets dépassent le salaire disponible.' : ''}</div>
+      <div class="group-foot">Banque = revenus − mises de côté − budgets = ${fmt(conf.income)} − ${fmt(allocTotal(conf))} − ${fmt(budget)}${bank < 0 ? ' ⚠️ Les budgets dépassent l’argent disponible.' : ''}</div>
 
-      <div class="group-title">Budgets mensuels</div>
+      <div class="group-title">Revenus par défaut</div>
+      <div class="group glass">
+        <button class="cell" data-action="edit-salary">${icon('linear-gradient(145deg,#30d158,#0a9e3f)', '💰')}
+          <span class="cell-text"><b>Salaire mensuel</b><span>Utilisé pour chaque nouveau mois</span></span><span class="cell-value num">${fmt(s.salary)}</span>${chevron}</button>
+      </div>
+
+      <div class="group-title">Mises de côté chaque mois</div>
+      <div class="group glass">
+        ${s.allocations.map((a) => `<button class="cell" data-action="edit-alloc" data-id="${esc(a.id)}">
+          ${icon('linear-gradient(145deg,#ff6fa8,#e0306f)', esc(a.emoji || '💝'))}
+          <span class="cell-text"><b>${esc(a.name)}</b></span><span class="cell-value num">${fmt(a.amount)}</span>${chevron}</button>`).join('')}
+        <button class="cell accent" data-action="add-alloc">${icon('var(--accent)', '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>')}
+          <span class="cell-text"><b>Ajouter une mise de côté</b><span>Maman, famille, tontine, projet…</span></span></button>
+      </div>
+
+      <div class="group-title">Catégories et budgets</div>
       <div class="group glass">
         ${conf.cats.map((c) => `<button class="cell" data-action="edit-cat" data-cat="${esc(c.id)}">
           ${icon(`color-mix(in srgb, ${esc(c.color)} 75%, black)`, esc(c.emoji))}
-          <span class="cell-text"><b>${esc(c.name)}</b><span class="num">${fmt(c.amount)} ${periodTxt[c.period] || ''}${c.period !== 'month' ? ' · ' + fmt(c.budget) + ' ce mois' : ''}</span></span>
+          <span class="cell-text"><b>${esc(c.name)}</b><span class="num">${c.period === 'none' ? 'Libre, sans budget' : `${fmt(c.amount)} ${periodTxt[c.period] || ''}${c.period !== 'month' ? ' · ' + fmt(c.budget) + ' ce mois' : ''}`}</span></span>
           ${chevron}</button>`).join('')}
         <button class="cell accent" data-action="add-cat">${icon('var(--accent)', '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>')}
           <span class="cell-text"><b>Ajouter une catégorie</b></span></button>
@@ -930,6 +1039,8 @@
       <div class="group glass">
         <button class="cell" data-action="export">${icon('linear-gradient(145deg,#0a84ff,#0060df)', '<svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>')}
           <span class="cell-text"><b>Exporter (JSON)</b></span>${chevron}</button>
+        <button class="cell" data-action="setup">${icon('linear-gradient(145deg,#5e5ce6,#bf5af2)', '🪄')}
+          <span class="cell-text"><b>Assistant de configuration</b><span>Tout reconfigurer pas à pas (dépenses conservées)</span></span>${chevron}</button>
         <button class="cell" data-action="import">${icon('linear-gradient(145deg,#64d2ff,#0a84ff)', '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>')}
           <span class="cell-text"><b>Importer (JSON)</b></span>${chevron}</button>
       </div>
@@ -938,7 +1049,7 @@
       <div class="group glass" style="margin-top:14px">
         <button class="cell destructive no-icon" data-action="reset"><span class="cell-text" style="text-align:center"><b>Réinitialiser toutes les données</b></span></button>
       </div>
-      <div class="group-foot" style="text-align:center;padding-top:18px">Budget FCFA · v1.0<br>${state.expenses.length} dépense${state.expenses.length > 1 ? 's' : ''} enregistrée${state.expenses.length > 1 ? 's' : ''}</div>
+      <div class="group-foot" style="text-align:center;padding-top:18px">Budget FCFA · v2.0<br>${state.expenses.length} dépense${state.expenses.length > 1 ? 's' : ''} enregistrée${state.expenses.length > 1 ? 's' : ''}</div>
     `;
     const root = $('#settings-content');
     root.innerHTML = html;
@@ -959,36 +1070,51 @@
     </div>`;
   }
 
-  function openExpenseSheet({ catId, amount, editId } = {}) {
+  /** Sheet d'ajout : mode « Dépense » ou « Revenu en plus ».
+      `restore` = brouillon à reprendre (retour après création d'une catégorie). */
+  function openExpenseSheet({ catId, amount, editId, income = false, restore } = {}) {
     const existing = editId && state.expenses.find((e) => e.id === editId);
     const cats = state.categories;
-    draft = existing
-      ? { amount: String(existing.amount), catId: existing.catId, note: existing.note || '', date: existing.date, editingId: existing.id }
-      : { amount: amount ? String(amount) : '', catId: catId || (cats[0] && cats[0].id), note: '', date: isoDate(), editingId: null };
+    if (restore) draft = restore;
+    else if (existing) {
+      draft = { amount: String(existing.amount), catId: existing.catId, note: existing.note || '', date: existing.date,
+        editingId: existing.id, income: isIncome(existing) };
+    } else {
+      draft = { amount: amount ? String(amount) : '', catId: catId || (cats[0] && cats[0].id), note: '', date: isoDate(), editingId: null, income };
+    }
 
     const quick = cats.filter((c) => c.quick && c.quick.amount);
     const allCats = [...cats];
-    if (existing && !cats.find((c) => c.id === existing.catId)) allCats.push(findCat(existing.catId, existing.date.slice(0, 7)));
+    if (draft.catId && !cats.find((c) => c.id === draft.catId)) allCats.push(findCat(draft.catId, draft.date.slice(0, 7)));
+    const editing = !!draft.editingId;
 
     const html = `
       <div class="sheet-head">
         <button class="icon-btn pressable" data-action="sheet-close" aria-label="Fermer">${closeIcon}</button>
-        <h2>${existing ? 'Modifier la dépense' : 'Nouvelle dépense'}</h2>
+        ${editing ? `<h2>${draft.income ? 'Modifier le revenu' : 'Modifier la dépense'}</h2>` : `
+        <div class="segmented mode-switch" id="exp-mode" role="radiogroup" aria-label="Type">
+          <span class="seg-thumb" style="width:calc((100% - 4px)/2);transform:translateX(${draft.income ? 100 : 0}%)"></span>
+          <button role="radio" data-action="exp-mode" data-v="out" class="${draft.income ? '' : 'is-on'}">Dépense</button>
+          <button role="radio" data-action="exp-mode" data-v="in" class="${draft.income ? 'is-on' : ''}">Revenu en plus</button>
+        </div>`}
         <span class="spacer"></span>
       </div>
-      <div class="amount-display num" id="amt"></div>
-      <div class="amount-hint" id="amt-hint"></div>
-      ${quick.length ? `<div class="shortcuts">${quick.map((c) => `<button class="chip pressable" style="--c:${esc(c.color)}" data-action="shortcut" data-cat="${esc(c.id)}">${esc(c.quick.label || c.name)} <span class="num muted">${fmt(c.quick.amount)}</span></button>`).join('')}</div>` : ''}
-      <div class="chips-scroll cat-pills" id="cat-pills">
-        ${allCats.map((c) => `<button class="chip" style="--c:${esc(c.color)}" data-action="pick-cat" data-cat="${esc(c.id)}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')}
+      <div id="exp-form" class="${draft.income ? 'is-income' : ''}">
+        <div class="amount-display num" id="amt"></div>
+        <div class="amount-hint" id="amt-hint"></div>
+        ${quick.length ? `<div class="shortcuts exp-only">${quick.map((c) => `<button class="chip pressable" style="--c:${esc(c.color)}" data-action="shortcut" data-cat="${esc(c.id)}">${esc(c.quick.label || c.name)} <span class="num muted">${fmt(c.quick.amount)}</span></button>`).join('')}</div>` : ''}
+        <div class="chips-scroll cat-pills exp-only" id="cat-pills">
+          ${allCats.map((c) => `<button class="chip" style="--c:${esc(c.color)}" data-action="pick-cat" data-cat="${esc(c.id)}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')}
+          <button class="chip chip-new" data-action="new-cat-inline">＋ Nouvelle catégorie</button>
+        </div>
+        <div class="field-row">
+          <label class="field note"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
+            <input id="exp-note" type="text" placeholder="${draft.income ? 'Source (prime, cadeau…)' : 'Note (optionnel)'}" maxlength="60" value="${esc(draft.note)}" enterkeyhint="done" autocomplete="off"></label>
+          <label class="field date"><input id="exp-date" type="date" value="${esc(draft.date)}" max="${isoDate()}" aria-label="Date"></label>
+        </div>
+        ${numpadHTML()}
+        <button class="btn btn-primary btn-block pressable" data-action="save-exp" id="save-exp">${editing ? 'Enregistrer' : 'Ajouter'}</button>
       </div>
-      <div class="field-row">
-        <label class="field note"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
-          <input id="exp-note" type="text" placeholder="Note (optionnel)" maxlength="60" value="${esc(draft.note)}" enterkeyhint="done" autocomplete="off"></label>
-        <label class="field date"><input id="exp-date" type="date" value="${esc(draft.date)}" max="${isoDate()}" aria-label="Date"></label>
-      </div>
-      ${numpadHTML()}
-      <button class="btn btn-primary btn-block pressable" data-action="save-exp" id="save-exp">${existing ? 'Enregistrer' : 'Ajouter'}</button>
     `;
     Sheet.open(html, { onClose: () => { draft = null; } });
     $('#exp-note').addEventListener('input', (e) => { draft.note = e.target.value; });
@@ -999,27 +1125,47 @@
     if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
   }
 
+  /** Bascule Dépense ↔ Revenu en plus dans le sheet d'ajout. */
+  function setExpenseMode(income) {
+    if (!draft) return;
+    draft.income = income;
+    const seg = $('#exp-mode');
+    $('.seg-thumb', seg).style.transform = `translateX(${income ? 100 : 0}%)`;
+    $$('button', seg).forEach((b) => b.classList.toggle('is-on', (b.dataset.v === 'in') === income));
+    $('#exp-form').classList.toggle('is-income', income);
+    $('#exp-note').placeholder = income ? 'Source (prime, cadeau…)' : 'Note (optionnel)';
+    haptic();
+    updateDraftUI();
+  }
+
   function updateDraftUI(bump) {
     if (!draft) return;
     const amt = Number(draft.amount) || 0;
     const el = $('#amt');
-    el.innerHTML = `${fmtNum(amt)}<small>F</small>`;
+    el.innerHTML = `${draft.income && amt ? '+' : ''}${fmtNum(amt)}<small>F</small>`;
     el.classList.toggle('is-zero', !amt);
+    el.classList.toggle('pos', !!(draft.income && amt));
     if (bump && !reducedMotion()) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
     $$('#cat-pills .chip').forEach((c) => c.classList.toggle('is-on', c.dataset.cat === draft.catId));
-    // Indication du budget restant pour la catégorie choisie
     const key = (draft.date || isoDate()).slice(0, 7);
+    const hint = $('#amt-hint');
+    if (draft.income) {
+      hint.innerHTML = `S’ajoute aux revenus de ${esc(monthLabel(key))}`;
+      $('#save-exp').disabled = !(amt > 0);
+      return;
+    }
+    // Indication du budget restant pour la catégorie choisie
     const conf = monthConfig(key);
     const c = conf.cats.find((x) => x.id === draft.catId);
-    const hint = $('#amt-hint');
-    if (c) {
+    if (c && c.budget > 0) {
       let spent = spentByCat(key)[c.id] || 0;
       if (draft.editingId) { const ex = state.expenses.find((e) => e.id === draft.editingId); if (ex && ex.catId === c.id && ex.date.startsWith(key)) spent -= ex.amount; }
       const rest = c.budget - spent - amt;
       hint.innerHTML = rest >= 0
         ? `${esc(c.name)} : <b class="num">${fmt(rest)}</b> restant après cette dépense`
         : `<span class="neg">${esc(c.name)} : dépassement de <b class="num">${fmt(-rest)}</b></span>`;
-    } else hint.textContent = '';
+    } else if (c) hint.innerHTML = `${esc(c.name)} : catégorie libre, hors budget`;
+    else hint.textContent = state.categories.length ? 'Choisissez une catégorie' : 'Créez une catégorie ci-dessous';
     $('#save-exp').disabled = !(amt > 0 && draft.catId);
   }
 
@@ -1031,31 +1177,36 @@
     else a = a === '0' ? k : a + k;
     if (a.length > 9) { const el = $('#amt'); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); haptic(); return; }
     draft.amount = a.replace(/^0+(?=\d)/, '');
-    if (draft.amountOnly) draft.refresh(); // sheet « montant » (salaire, maman)
+    if (draft.amountOnly) draft.refresh(); // sheet « montant » (salaire)
     else updateDraftUI(true);
   }
 
   function saveExpense() {
     if (!draft) return;
     const amount = Number(draft.amount) || 0;
-    if (!(amount > 0) || !draft.catId) { $('#amt').classList.add('shake'); return; }
+    const income = !!draft.income;
+    if (!(amount > 0) || (!income && !draft.catId)) { $('#amt').classList.add('shake'); return; }
     const date = draft.date || isoDate();
     const key = date.slice(0, 7);
     if (key !== monthKeyOf()) ensureMonth(key);
     const wasEdit = !!draft.editingId;
+    const fields = income
+      ? { amount, kind: 'income', catId: null, note: draft.note.trim(), date }
+      : { amount, kind: undefined, catId: draft.catId, note: draft.note.trim(), date };
     if (wasEdit) {
       const e = state.expenses.find((x) => x.id === draft.editingId);
-      if (e) Object.assign(e, { amount, catId: draft.catId, note: draft.note.trim(), date });
+      if (e) Object.assign(e, fields);
     } else {
-      state.expenses.push({ id: uid(), amount, catId: draft.catId, note: draft.note.trim(), date, createdAt: Date.now() });
+      state.expenses.push({ id: uid(), ...fields, createdAt: Date.now() });
     }
     save();
     haptic();
-    const c = monthConfig(key).cats.find((x) => x.id === draft.catId);
-    const over = c && (spentByCat(key)[c.id] || 0) > c.budget;
+    const c = !income && monthConfig(key).cats.find((x) => x.id === draft.catId);
+    const over = c && c.budget > 0 && (spentByCat(key)[c.id] || 0) > c.budget;
     Sheet.close();
     renderAll();
-    if (over) toast(`${wasEdit ? 'Modifiée' : 'Dépense ajoutée'} · budget ${c.name} dépassé`, { icon: '⚠️', duration: 3200 });
+    if (income) toast(wasEdit ? 'Revenu modifié ✓' : `Revenu ajouté : +${fmt(amount)}`, { icon: '💰' });
+    else if (over) toast(`${wasEdit ? 'Modifiée' : 'Dépense ajoutée'} · budget ${c.name} dépassé`, { icon: '⚠️', duration: 3200 });
     else toast(wasEdit ? 'Dépense modifiée ✓' : 'Dépense ajoutée ✓', { icon: '💸' });
   }
 
@@ -1074,7 +1225,7 @@
       requestAnimationFrame(() => { rowEl.style.height = '0px'; rowEl.style.opacity = '0'; });
       setTimeout(finish, 300);
     } else finish();
-    toast('Dépense supprimée', {
+    toast(isIncome(removed) ? 'Revenu supprimé' : 'Dépense supprimée', {
       icon: '🗑️', duration: 4000,
       action: { label: 'Annuler', fn: () => { state.expenses.push(removed); save(); renderAll(); toast('Dépense restaurée ✓', { icon: '↩️' }); } },
     });
@@ -1101,15 +1252,19 @@
   }
 
   /* --------------------------- Catégorie --------------------------- */
-  const EMOJIS = ['🍛', '🍔', '🥖', '☕️', '🛵', '⛽️', '🛢️', '🚕', '🛍️', '👕', '💊', '📱', '💡', '🏠', '🎓', '🎁', '⚽️', '🎬', '✂️', '🧴'];
+  const EMOJIS = ['🍛', '🍔', '🥖', '☕️', '🛵', '⛽️', '🛢️', '🚕', '🚌', '🛍️', '👕', '💊', '📱', '💡', '🏠', '🎓', '🎁', '🎉', '⚽️', '🎬', '✂️', '🧴', '👶', '🙏', '📦', '🧾'];
   const COLORS = ['#30d158', '#0a84ff', '#ff9f0a', '#bf5af2', '#ff375f', '#64d2ff', '#ffd60a', '#ac8e68'];
   let catDraft = null;
 
-  function openCategorySheet(id) {
+  const PERIOD_IDX = { day: 0, week: 1, month: 2, none: 3 };
+
+  /** `after(cat|null)` : appelé à la fermeture (création depuis le sheet d'ajout). */
+  function openCategorySheet(id, { after } = {}) {
     const existing = id && state.categories.find((c) => c.id === id);
     catDraft = existing ? JSON.parse(JSON.stringify(existing)) : { id: null, name: '', emoji: '🧾', color: COLORS[5], period: 'month', amount: 0 };
     if (!catDraft.quick) catDraft.quick = { label: '', amount: 0 };
-    const pIdx = { day: 0, week: 1, month: 2 }[catDraft.period];
+    catDraft.after = after || null;
+    const pIdx = PERIOD_IDX[catDraft.period] ?? 2;
 
     const html = `
       <div class="sheet-head">
@@ -1129,10 +1284,10 @@
 
         <div class="form-label">Budget</div>
         <div class="segmented" id="cat-period">
-          <span class="seg-thumb" style="width:calc((100% - 4px)/3);transform:translateX(${pIdx * 100}%)"></span>
-          ${[['day', 'Par jour'], ['week', 'Par semaine'], ['month', 'Par mois']].map(([v, l]) => `<button class="${catDraft.period === v ? 'is-on' : ''}" data-action="cat-period" data-v="${v}">${l}</button>`).join('')}
+          <span class="seg-thumb" style="width:calc((100% - 4px)/4);transform:translateX(${pIdx * 100}%)"></span>
+          ${[['day', 'Jour'], ['week', 'Semaine'], ['month', 'Mois'], ['none', 'Libre']].map(([v, l]) => `<button class="${catDraft.period === v ? 'is-on' : ''}" data-action="cat-period" data-v="${v}">${l}</button>`).join('')}
         </div>
-        <label class="field"><span class="muted" style="font-size:14px">Montant</span>
+        <label class="field ${catDraft.period === 'none' ? 'hidden' : ''}" id="cat-amount-field"><span class="muted" style="font-size:14px">Montant</span>
           <input id="cat-amount" class="amount-input num" type="text" inputmode="numeric" pattern="[0-9]*" value="${catDraft.amount || ''}" placeholder="0"><span class="muted">F</span></label>
         <div class="form-label" id="cat-calc"></div>
 
@@ -1150,7 +1305,13 @@
         <button class="btn btn-primary btn-block pressable" data-action="save-cat">Enregistrer</button>
         ${existing ? '<button class="btn btn-block pressable" style="color:var(--red)" data-action="delete-cat">Supprimer la catégorie</button>' : ''}
       </div>`;
-    Sheet.open(html, { onClose: () => { catDraft = null; } });
+    Sheet.open(html, {
+      onClose: () => {
+        const cb = catDraft && catDraft.after, saved = catDraft && catDraft.savedCat;
+        catDraft = null;
+        if (cb) setTimeout(() => cb(saved || null), 320);
+      },
+    });
 
     const digits = (v) => Number(String(v).replace(/\D/g, '')) || 0;
     $('#cat-name').addEventListener('input', (e) => { catDraft.name = e.target.value; });
@@ -1171,6 +1332,11 @@
     if (!catDraft) return;
     const key = monthKeyOf();
     const b = catBudget(catDraft, key);
+    $('#cat-amount-field').classList.toggle('hidden', catDraft.period === 'none');
+    if (catDraft.period === 'none' || !b) {
+      $('#cat-calc').innerHTML = 'Sans budget : les dépenses sont suivies « hors budget » et prises sur la banque.';
+      return;
+    }
     const t = { day: `${fmt(catDraft.amount)} × ${daysInMonth(key)} jours`, week: `${fmt(catDraft.amount)} × ${WEEKS_PER_MONTH} semaines`, month: 'Montant mensuel' }[catDraft.period];
     $('#cat-calc').innerHTML = `${t} = <b class="num" style="color:var(--text)">${fmt(b)}</b> ce mois`;
   }
@@ -1182,7 +1348,7 @@
     const cat = {
       id: catDraft.id || 'c' + uid(),
       name, emoji: catDraft.emoji || '🧾', color: catDraft.color, period: catDraft.period,
-      amount: Number(catDraft.amount) || 0,
+      amount: catDraft.period === 'none' ? 0 : Number(catDraft.amount) || 0,
     };
     if (catDraft.quick && catDraft.quick.amount > 0) cat.quick = { label: (catDraft.quick.label || name).trim(), amount: catDraft.quick.amount };
     if (catDraft.reminder) cat.reminder = true;
@@ -1191,6 +1357,7 @@
     syncCurrentMonth();
     save();
     haptic();
+    catDraft.savedCat = cat;
     Sheet.close();
     renderAll();
     toast(idx >= 0 ? 'Catégorie modifiée ✓' : 'Catégorie ajoutée ✓', { icon: cat.emoji });
@@ -1212,6 +1379,440 @@
     Sheet.close();
     renderAll();
     toast('Catégorie supprimée', { icon: '🗑️' });
+  }
+
+  const digitsOf = (v) => Number(String(v).replace(/\D/g, '')) || 0;
+  /** Champ montant (clavier numérique iOS) avec séparateur de milliers. */
+  const moneyInput = (attrs, value) =>
+    `<input class="amount-input num" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="0" value="${value ? fmtNum(value) : ''}" ${attrs}>`;
+  /** Reformate « 150000 » → « 150 000 » pendant la saisie et renvoie le nombre. */
+  function liveMoney(input) {
+    const n = digitsOf(input.value);
+    input.value = n ? fmtNum(n) : '';
+    return n;
+  }
+
+  /* ------------------ Mises de côté (Maman, famille…) ------------------ */
+  const ALLOC_EMOJIS = ['💝', '👩‍👧', '👨‍👩‍👧', '🤝', '🎯', '🏦', '🏠', '🙏', '💍', '🎓'];
+  const ALLOC_SUGGESTIONS = [['💝', 'Maman'], ['👨‍👩‍👧', 'Famille'], ['🤝', 'Tontine'], ['🎯', 'Projet']];
+  let allocDraft = null;
+
+  function openAllocSheet(id) {
+    const ex = id && state.settings.allocations.find((a) => a.id === id);
+    allocDraft = ex ? { ...ex } : { id: null, name: '', emoji: '💝', amount: 0 };
+    const html = `
+      <div class="sheet-head">
+        <button class="icon-btn pressable" data-action="sheet-close" aria-label="Fermer">${closeIcon}</button>
+        <h2>${ex ? 'Modifier la mise de côté' : 'Nouvelle mise de côté'}</h2><span class="spacer"></span>
+      </div>
+      <div class="form-grid">
+        ${ex ? '' : `<div class="chips-scroll">${ALLOC_SUGGESTIONS.map(([e, n]) => `<button class="chip" data-action="alloc-suggest" data-e="${e}" data-n="${n}">${e} ${n}</button>`).join('')}</div>`}
+        <label class="field"><span id="alloc-preview" style="font-size:22px">${esc(allocDraft.emoji)}</span>
+          <input id="alloc-name" type="text" placeholder="Nom (ex. Maman)" maxlength="24" value="${esc(allocDraft.name)}" autocomplete="off"></label>
+        <div class="emoji-row">${ALLOC_EMOJIS.map((e) => `<button class="emoji-opt ${e === allocDraft.emoji ? 'is-on' : ''}" data-action="alloc-emoji" data-v="${e}">${e}</button>`).join('')}</div>
+        <div class="form-label">Montant chaque mois</div>
+        <label class="field"><span class="muted" style="font-size:14px">Montant</span>${moneyInput('id="alloc-amount"', allocDraft.amount)}<span class="muted">F</span></label>
+        <div class="form-label">Retiré du salaire avant la banque. Modifiable pour un mois précis depuis l’accueil.</div>
+      </div>
+      <div class="sheet-actions">
+        <button class="btn btn-primary btn-block pressable" data-action="save-alloc">Enregistrer</button>
+        ${ex ? '<button class="btn btn-block pressable" style="color:var(--red)" data-action="delete-alloc">Supprimer</button>' : ''}
+      </div>`;
+    Sheet.open(html, { onClose: () => { allocDraft = null; } });
+    $('#alloc-name').addEventListener('input', (e) => { allocDraft.name = e.target.value; });
+    $('#alloc-amount').addEventListener('input', (e) => { allocDraft.amount = liveMoney(e.target); });
+  }
+
+  function saveAlloc() {
+    if (!allocDraft) return;
+    const name = allocDraft.name.trim();
+    if (!name) { $('#alloc-name').focus(); toast('Donnez un nom', { icon: '✏️' }); return; }
+    const a = { id: allocDraft.id || 'a' + uid(), name, emoji: allocDraft.emoji || '💝', amount: Number(allocDraft.amount) || 0 };
+    const list = state.settings.allocations;
+    const idx = list.findIndex((x) => x.id === a.id);
+    if (idx >= 0) list[idx] = a; else list.push(a);
+    syncCurrentMonth(); save(); haptic();
+    Sheet.close(); renderAll();
+    toast(idx >= 0 ? 'Mise de côté modifiée ✓' : 'Mise de côté ajoutée ✓', { icon: a.emoji });
+  }
+
+  async function deleteAlloc() {
+    if (!allocDraft || !allocDraft.id) return;
+    const ok = await showAlert({
+      title: `Supprimer « ${allocDraft.name} » ?`,
+      message: 'Les mois passés gardent leurs montants.',
+      buttons: [{ label: 'Annuler', value: false }, { label: 'Supprimer', value: true, style: 'danger' }],
+    });
+    if (!ok) return;
+    state.settings.allocations = state.settings.allocations.filter((a) => a.id !== allocDraft.id);
+    syncCurrentMonth(); save();
+    Sheet.close(); renderAll();
+    toast('Mise de côté supprimée', { icon: '🗑️' });
+  }
+
+  /* ---------- Montants d'un mois précis (salaire, mises de côté) ---------- */
+  let monthDraft = null;
+
+  /** Config « de base » d'un mois, sans les valeurs propres au mois. */
+  function baseConfig(key) {
+    return key === monthKeyOf() ? buildMonthConfig(key) : (state.months[key] || buildMonthConfig(key));
+  }
+
+  function openMonthSheet(key) {
+    const conf = monthConfig(key);
+    const isCur = key === monthKeyOf();
+    monthDraft = { key, salary: conf.salary, alloc: Object.fromEntries(conf.allocations.map((a) => [a.id, a.amount])) };
+    const incs = incomesOf(key);
+    const html = `
+      <div class="sheet-head">
+        <button class="icon-btn pressable" data-action="sheet-close" aria-label="Fermer">${closeIcon}</button>
+        <h2>${esc(cap(monthLabel(key)))}</h2><span class="spacer"></span>
+      </div>
+      <p class="sheet-intro">Ces montants ne valent que pour <b>${esc(monthLabel(key))}</b>. Tes valeurs par défaut ne changent pas${isCur ? ' (sauf si tu le demandes en bas)' : ''}.</p>
+      <div class="group glass">
+        <label class="cell">${'<span class="cell-icon" style="background:linear-gradient(145deg,#30d158,#0a9e3f)">💰</span>'}
+          <span class="cell-text"><b>Salaire de ce mois</b></span>
+          <span class="cell-input">${moneyInput('data-mf="salary"', conf.salary)}<span class="muted">F</span></span></label>
+        ${conf.allocations.map((a) => `<label class="cell"><span class="cell-icon" style="background:linear-gradient(145deg,#ff6fa8,#e0306f)">${esc(a.emoji || '💝')}</span>
+          <span class="cell-text"><b>${esc(a.name)}</b></span>
+          <span class="cell-input">${moneyInput(`data-mf="alloc" data-id="${esc(a.id)}"`, a.amount)}<span class="muted">F</span></span></label>`).join('')}
+        <button class="cell accent" data-action="add-income" data-key="${key}"><span class="cell-icon" style="background:var(--green)">＋</span>
+          <span class="cell-text"><b>Ajouter un revenu en plus</b><span>${incs.length ? `${incs.length} ce mois · +${fmt(sum(incs))}` : 'Prime, cadeau, travail en plus…'}</span></span></button>
+      </div>
+      ${conf.allocations.length ? '' : '<div class="group-foot">Aucune mise de côté. Ajoute « Maman » ou autre dans Réglages.</div>'}
+      <div class="recap glass" id="month-recap"></div>
+      <div class="sheet-actions">
+        <button class="btn btn-primary btn-block pressable" data-action="save-month">Enregistrer pour ce mois</button>
+        ${isCur ? '<button class="btn btn-block pressable" data-action="save-month-default">Enregistrer aussi pour les mois suivants</button>' : ''}
+        ${conf.custom ? '<button class="btn btn-block pressable" style="color:var(--red)" data-action="reset-month">Revenir aux valeurs par défaut</button>' : ''}
+      </div>`;
+    Sheet.open(html, { onClose: () => { monthDraft = null; } });
+    $$('[data-mf]', Sheet.body).forEach((inp) => inp.addEventListener('input', () => {
+      const n = liveMoney(inp);
+      if (inp.dataset.mf === 'salary') monthDraft.salary = n; else monthDraft.alloc[inp.dataset.id] = n;
+      updateMonthRecap();
+    }));
+    updateMonthRecap();
+  }
+
+  function updateMonthRecap() {
+    if (!monthDraft) return;
+    const conf = monthConfig(monthDraft.key);
+    const alloc = Object.values(monthDraft.alloc).reduce((t, v) => t + (Number(v) || 0), 0);
+    const budget = totalBudget(conf);
+    const bank = monthDraft.salary + conf.extra - alloc - budget;
+    $('#month-recap').innerHTML = `
+      <div class="row"><span>Revenus</span><b class="num">${fmt(monthDraft.salary + conf.extra)}</b></div>
+      <div class="row"><span>Mises de côté</span><b class="num">−${fmt(alloc)}</b></div>
+      <div class="row"><span>Budgets</span><b class="num">−${fmt(budget)}</b></div>
+      <div class="row total"><span>Banque prévue</span><b class="num ${bank < 0 ? 'neg' : 'pos'}">${fmt(bank)}</b></div>`;
+  }
+
+  function saveMonth(asDefault) {
+    if (!monthDraft) return;
+    const { key, salary, alloc } = monthDraft;
+    if (asDefault) {
+      state.settings.salary = salary;
+      state.settings.allocations.forEach((a) => { if (alloc[a.id] != null) a.amount = alloc[a.id]; });
+      delete state.monthOverrides[key];
+      syncCurrentMonth();
+    } else {
+      // On ne garde que ce qui diffère de la base du mois
+      const base = baseConfig(key);
+      const ov = {};
+      if (salary !== base.salary) ov.salary = salary;
+      const diff = {};
+      (base.allocations || []).forEach((a) => { if (alloc[a.id] != null && alloc[a.id] !== a.amount) diff[a.id] = alloc[a.id]; });
+      if (Object.keys(diff).length) ov.alloc = diff;
+      if (Object.keys(ov).length) state.monthOverrides[key] = ov; else delete state.monthOverrides[key];
+    }
+    if (key !== monthKeyOf()) ensureMonth(key);
+    save(); haptic();
+    Sheet.close(); renderAll();
+    toast(asDefault ? 'Enregistré pour ce mois et les suivants ✓' : `Montants de ${monthLabel(key)} enregistrés ✓`, { icon: '🗓️' });
+  }
+
+  /* ======================================================================
+     ASSISTANT DE CONFIGURATION (1er lancement, réinitialisation, Réglages)
+     ====================================================================== */
+  const WIZ_STEPS = ['welcome', 'salary', 'allocs', 'cats', 'recap'];
+  let wiz = null;
+
+  function wizCatsFrom(useCurrent) {
+    const cats = CATEGORY_SUGGESTIONS.map((sg) => {
+      const ex = useCurrent && state.categories.find((c) => c.id === sg.id);
+      if (ex) return { ...JSON.parse(JSON.stringify(ex)), on: true, suggest: sg.suggest, quickLabel: sg.quickLabel };
+      const { suggest, ...rest } = sg;
+      return { ...rest, suggest, amount: 0, on: !useCurrent && sg.id === 'misc' };
+    });
+    if (useCurrent) {
+      state.categories.forEach((c) => { if (!cats.find((x) => x.id === c.id)) cats.push({ ...JSON.parse(JSON.stringify(c)), on: true }); });
+    }
+    return cats;
+  }
+
+  function openWizard() {
+    const s = state.settings;
+    const again = !!s.setupDone;
+    wiz = {
+      step: 0,
+      again,
+      salary: again && s.salary ? String(s.salary) : '',
+      allocs: again ? s.allocations.map((a) => ({ ...a })) : [{ id: 'mom', name: 'Maman', emoji: '💝', amount: 0 }],
+      cats: wizCatsFrom(again),
+    };
+    let el = $('#wizard');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'wizard';
+      el.className = 'wizard';
+      el.setAttribute('role', 'dialog');
+      el.setAttribute('aria-modal', 'true');
+      el.setAttribute('aria-label', 'Configuration');
+      document.body.appendChild(el);
+      el.addEventListener('input', onWizardInput);
+      el.addEventListener('change', onWizardChange);
+    }
+    Sheet.close();
+    document.body.classList.add('is-setup');
+    requestAnimationFrame(() => el.classList.add('is-open'));
+    renderWizard('fwd');
+  }
+
+  function closeWizard() {
+    const el = $('#wizard');
+    document.body.classList.remove('is-setup');
+    if (el) { el.classList.remove('is-open'); setTimeout(() => { if (!document.body.classList.contains('is-setup')) el.innerHTML = ''; }, 400); }
+    wiz = null;
+  }
+
+  function wizBank() {
+    const key = monthKeyOf();
+    const salary = Number(wiz.salary) || 0;
+    const alloc = wiz.allocs.reduce((t, a) => t + (Number(a.amount) || 0), 0);
+    const budget = wiz.cats.filter((c) => c.on).reduce((t, c) => t + catBudget(c, key), 0);
+    return { salary, alloc, budget, bank: salary - alloc - budget };
+  }
+
+  function renderWizard(dir, keepScroll) {
+    if (!wiz) return;
+    const el = $('#wizard');
+    const prevBody = $('.wiz-body', el);
+    const scroll = keepScroll && prevBody ? prevBody.scrollTop : 0;
+    const step = WIZ_STEPS[wiz.step];
+    const key = monthKeyOf();
+    let body = '';
+    let next = 'Continuer';
+    let nextDisabled = false;
+
+    if (step === 'welcome') {
+      body = `<div class="wiz-hero">
+          <img src="icons/icon-180.png" alt="" class="wiz-icon">
+          <h1>${wiz.again ? 'Reconfigurer' : 'Bienvenue 👋'}</h1>
+          <p>Configure ton budget en une minute : ton <b>salaire</b>, ce que tu <b>mets de côté</b> (maman, famille…) et tes <b>dépenses</b>.</p>
+          <p class="muted">Tout reste modifiable ensuite, même mois par mois.${wiz.again ? ' Tes dépenses déjà saisies sont conservées.' : ''}</p>
+        </div>`;
+      next = 'Commencer';
+    } else if (step === 'salary') {
+      const a = Number(wiz.salary) || 0;
+      body = `<h2 class="wiz-title">Ton salaire du mois</h2>
+        <p class="wiz-sub">Le montant que tu reçois chaque mois. Si un mois est différent, tu pourras le changer juste pour ce mois.</p>
+        <div class="amount-display num ${a ? '' : 'is-zero'}" id="wiz-amt">${fmtNum(a)}<small>F</small></div>
+        <div class="numpad num">
+          ${['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', 'back'].map((k) => `<button class="key ${k === '000' || k === 'back' ? 'alt' : ''}" data-action="wkey" data-k="${k}" aria-label="${k === 'back' ? 'Effacer' : k}">${k === 'back' ? '<svg viewBox="0 0 24 24"><path d="M9 5h10.5A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H9l-6-7z"/><path d="M12.5 9.5l5 5M17.5 9.5l-5 5"/></svg>' : k}</button>`).join('')}
+        </div>`;
+      nextDisabled = !(a > 0);
+    } else if (step === 'allocs') {
+      body = `<h2 class="wiz-title">Ce que tu mets de côté</h2>
+        <p class="wiz-sub">L’argent que tu envoies ou mets de côté chaque mois. Le reste ira automatiquement à la <b>banque</b>.</p>
+        <div class="wiz-list">
+          ${wiz.allocs.map((a, i) => `<div class="wiz-row glass">
+            <input class="wiz-emoji" data-wf="alloc-emoji" data-i="${i}" value="${esc(a.emoji)}" maxlength="4" aria-label="Emoji">
+            <input class="wiz-name" data-wf="alloc-name" data-i="${i}" value="${esc(a.name)}" placeholder="Nom" maxlength="24" aria-label="Nom">
+            <span class="wiz-money">${moneyInput(`data-wf="alloc-amount" data-i="${i}" aria-label="Montant"`, a.amount)}<span class="muted">F</span></span>
+            <button class="icon-btn wiz-del" data-action="wiz-del-alloc" data-i="${i}" aria-label="Supprimer">${closeIcon}</button>
+          </div>`).join('')}
+        </div>
+        <div class="chips-scroll">
+          ${ALLOC_SUGGESTIONS.filter(([, n]) => !wiz.allocs.find((a) => a.name === n)).map(([e, n]) => `<button class="chip" data-action="wiz-add-alloc" data-e="${e}" data-n="${n}">＋ ${e} ${n}</button>`).join('')}
+          <button class="chip chip-new" data-action="wiz-add-alloc" data-e="🎯" data-n="">＋ Autre</button>
+        </div>
+        ${wiz.allocs.length ? '' : '<p class="wiz-sub" style="margin-top:12px">Rien à mettre de côté ? Continue simplement.</p>'}`;
+    } else if (step === 'cats') {
+      const periods = [['day', 'Jour'], ['week', 'Sem.'], ['month', 'Mois'], ['none', 'Libre']];
+      body = `<h2 class="wiz-title">Tes dépenses</h2>
+        <p class="wiz-sub">Active ce qui te concerne et fixe un budget. « Libre » = pas de budget, juste suivi. Tu peux créer tes propres catégories.</p>
+        <div class="wiz-list">
+          ${wiz.cats.map((c, i) => `<div class="wiz-cat glass ${c.on ? 'is-on' : ''}">
+            <label class="wiz-cat-head">
+              <span class="wiz-cat-emoji" style="--c:${esc(c.color)}">${esc(c.emoji)}</span>
+              <span class="wiz-cat-name">${esc(c.name)}</span>
+              <input type="checkbox" class="switch" data-wcat="${i}" ${c.on ? 'checked' : ''} aria-label="${esc(c.name)}">
+            </label>
+            ${c.on ? `<div class="wiz-cat-body">
+              <div class="segmented seg-sm">
+                <span class="seg-thumb" style="width:calc((100% - 4px)/4);transform:translateX(${(PERIOD_IDX[c.period] ?? 2) * 100}%)"></span>
+                ${periods.map(([v, l]) => `<button class="${c.period === v ? 'is-on' : ''}" data-action="wcat-period" data-i="${i}" data-v="${v}">${l}</button>`).join('')}
+              </div>
+              ${c.period === 'none' ? '<div class="wiz-calc">Sans budget, juste suivi</div>' : `
+              <div class="wiz-cat-amount">
+                <span class="field">${moneyInput(`data-wf="cat-amount" data-i="${i}" aria-label="Budget ${esc(c.name)}"`, c.amount)}<span class="muted">F</span></span>
+                <span class="wiz-calc" data-calc="${i}">${wizCalc(c, key)}</span>
+              </div>`}
+            </div>` : ''}
+          </div>`).join('')}
+        </div>
+        <div class="field-row" style="margin-top:12px">
+          <label class="field" style="flex:1"><input id="wiz-newcat" type="text" placeholder="Autre catégorie (ex. Cotisation)" maxlength="28" autocomplete="off"></label>
+          <button class="btn pressable" data-action="wiz-add-cat">Ajouter</button>
+        </div>`;
+    } else if (step === 'recap') {
+      const r = wizBank();
+      const on = wiz.cats.filter((c) => c.on);
+      body = `<h2 class="wiz-title">Récapitulatif</h2>
+        <p class="wiz-sub">Voici ton mois de ${esc(fmtMonthOnly.format(new Date()))}. Tu pourras tout ajuster dans Réglages.</p>
+        <div class="recap glass">
+          <div class="row"><span>💰 Salaire</span><b class="num">${fmt(r.salary)}</b></div>
+          ${wiz.allocs.filter((a) => a.name.trim()).map((a) => `<div class="row"><span>${esc(a.emoji)} ${esc(a.name)}</span><b class="num">−${fmt(a.amount)}</b></div>`).join('')}
+          ${on.map((c) => `<div class="row sub"><span>${esc(c.emoji)} ${esc(c.name)}</span><span class="num">${c.period === 'none' || !catBudget(c, key) ? 'libre' : '−' + fmt(catBudget(c, key))}</span></div>`).join('')}
+          <div class="row"><span>Total des budgets</span><b class="num">−${fmt(r.budget)}</b></div>
+          <div class="row total"><span>🏦 Banque</span><b class="num ${r.bank < 0 ? 'neg' : 'pos'}">${fmt(r.bank)}</b></div>
+        </div>
+        ${r.bank < 0 ? '<p class="wiz-sub neg" style="margin-top:10px">⚠️ Tes budgets et mises de côté dépassent ton salaire. Reviens en arrière pour ajuster, ou continue quand même.</p>' : ''}`;
+      next = 'C’est parti ! 🎉';
+    }
+
+    const dots = WIZ_STEPS.map((_, i) => `<i class="${i === wiz.step ? 'on' : i < wiz.step ? 'done' : ''}"></i>`).join('');
+    el.innerHTML = `
+      <div class="wiz-top">
+        ${wiz.step > 0 ? `<button class="icon-btn glass pressable" data-action="wiz-back" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>` : '<span class="wiz-spacer"></span>'}
+        <div class="wiz-dots">${dots}</div>
+        ${wiz.again ? `<button class="icon-btn glass pressable" data-action="wiz-close" aria-label="Fermer">${closeIcon}</button>` : '<span class="wiz-spacer"></span>'}
+      </div>
+      <div class="wiz-body"><div class="wiz-step ${keepScroll ? '' : 'step-' + dir}">${body}</div></div>
+      <div class="wiz-foot">
+        <button class="btn btn-primary btn-block pressable" data-action="wiz-next" ${nextDisabled ? 'disabled' : ''}>${next}</button>
+        ${step === 'welcome' && !wiz.again ? '<button class="btn btn-block wiz-link pressable" data-action="wiz-example">Utiliser l’exemple (150 000 F, Maman 50 000 F…)</button>' : ''}
+        ${step === 'allocs' && !wiz.allocs.length ? '' : ''}
+      </div>`;
+    if (keepScroll) $('.wiz-body', el).scrollTop = scroll;
+  }
+
+  function wizCalc(c, key) {
+    const b = catBudget(c, key);
+    if (!b) return 'Montant à saisir';
+    if (c.period === 'day') return `× ${daysInMonth(key)} jours = ${fmt(b)}`;
+    if (c.period === 'week') return `× ${WEEKS_PER_MONTH} sem. = ${fmt(b)}`;
+    return 'par mois';
+  }
+
+  function onWizardInput(e) {
+    const t = e.target;
+    if (!wiz || !t.dataset.wf) return;
+    const i = Number(t.dataset.i);
+    switch (t.dataset.wf) {
+      case 'alloc-emoji': wiz.allocs[i].emoji = t.value.trim(); break;
+      case 'alloc-name': wiz.allocs[i].name = t.value; break;
+      case 'alloc-amount': wiz.allocs[i].amount = liveMoney(t); break;
+      case 'cat-amount': {
+        wiz.cats[i].amount = liveMoney(t);
+        const calc = $(`[data-calc="${i}"]`);
+        if (calc) calc.textContent = wizCalc(wiz.cats[i], monthKeyOf());
+        break;
+      }
+      default: break;
+    }
+  }
+
+  function onWizardChange(e) {
+    const t = e.target;
+    if (!wiz || t.dataset.wcat == null) return;
+    const c = wiz.cats[Number(t.dataset.wcat)];
+    c.on = t.checked;
+    if (c.on && !c.amount && c.suggest) c.amount = c.suggest; // montant proposé, modifiable
+    haptic();
+    renderWizard('fwd', true);
+  }
+
+  function wizardAction(a, el) {
+    if (!wiz) return;
+    switch (a) {
+      case 'wiz-next':
+        if (wiz.step === WIZ_STEPS.length - 1) { finishWizard(); return; }
+        wiz.step++; haptic(); renderWizard('fwd'); break;
+      case 'wiz-back': if (wiz.step > 0) { wiz.step--; renderWizard('back'); } break;
+      case 'wiz-close': closeWizard(); break;
+      case 'wiz-example': finishWizard(true); break;
+      case 'wkey': {
+        const k = el.dataset.k;
+        let v = wiz.salary;
+        if (k === 'back') v = v.slice(0, -1);
+        else if (k === '000') v = v ? v + '000' : '';
+        else v = v === '0' ? k : v + k;
+        if (v.length > 9) return;
+        wiz.salary = v.replace(/^0+(?=\d)/, '');
+        const n = Number(wiz.salary) || 0;
+        const amt = $('#wiz-amt');
+        amt.innerHTML = `${fmtNum(n)}<small>F</small>`;
+        amt.classList.toggle('is-zero', !n);
+        $('[data-action="wiz-next"]').disabled = !(n > 0);
+        break;
+      }
+      case 'wiz-add-alloc':
+        wiz.allocs.push({ id: 'a' + uid(), name: el.dataset.n, emoji: el.dataset.e, amount: 0 });
+        renderWizard('fwd', true);
+        setTimeout(() => {
+          const rows = $$('.wiz-row'); const last = rows[rows.length - 1];
+          if (last) $(el.dataset.n ? '.amount-input' : '.wiz-name', last).focus();
+        }, 50);
+        break;
+      case 'wiz-del-alloc': wiz.allocs.splice(Number(el.dataset.i), 1); renderWizard('fwd', true); break;
+      case 'wcat-period': {
+        const c = wiz.cats[Number(el.dataset.i)];
+        c.period = el.dataset.v;
+        haptic(); renderWizard('fwd', true); break;
+      }
+      case 'wiz-add-cat': {
+        const inp = $('#wiz-newcat');
+        const name = inp.value.trim();
+        if (!name) { inp.focus(); return; }
+        wiz.cats.push({ id: 'c' + uid(), name, emoji: '🧾', color: COLORS[wiz.cats.length % COLORS.length], period: 'month', amount: 0, on: true });
+        renderWizard('fwd', true);
+        const b = $('.wiz-body'); b.scrollTop = b.scrollHeight;
+        break;
+      }
+      default: break;
+    }
+  }
+
+  function finishWizard(example) {
+    const s = state.settings;
+    if (example) {
+      s.salary = 150000;
+      s.allocations = EXAMPLE_ALLOCATIONS();
+      state.categories = EXAMPLE_CATEGORIES();
+    } else {
+      s.salary = Number(wiz.salary) || 0;
+      s.allocations = wiz.allocs
+        .filter((a) => a.name.trim())
+        .map((a) => ({ id: a.id || 'a' + uid(), name: a.name.trim(), emoji: a.emoji || '💝', amount: Number(a.amount) || 0 }));
+      state.categories = wiz.cats.filter((c) => c.on).map((c) => {
+        const amount = c.period === 'none' ? 0 : Number(c.amount) || 0;
+        const cat = { id: c.id, name: c.name, emoji: c.emoji, color: c.color, period: amount ? c.period : 'none', amount };
+        if (c.quick && c.quick.amount) cat.quick = c.quick;
+        else if (c.quickLabel && amount) cat.quick = { label: c.quickLabel, amount };
+        if (c.reminder) cat.reminder = true;
+        return cat;
+      });
+    }
+    s.setupDone = true;
+    delete state.monthOverrides[monthKeyOf()];
+    syncCurrentMonth();
+    save();
+    closeWizard();
+    Object.keys(ringPrev).forEach((k) => delete ringPrev[k]);
+    renderAll();
+    toast('Budget configuré ! 🎉', { icon: '✅', duration: 3000 });
   }
 
   /* ======================================================================
@@ -1271,7 +1872,7 @@
   async function resetData() {
     const ok = await showAlert({
       title: 'Tout réinitialiser ?',
-      message: 'Toutes les dépenses, catégories et réglages seront effacés. Pensez à exporter avant.',
+      message: 'Toutes les dépenses, catégories et réglages seront effacés (pensez à exporter avant). Vous saisirez ensuite vos propres valeurs.',
       buttons: [{ label: 'Annuler', value: false }, { label: 'Effacer', value: true, style: 'danger' }],
     });
     if (!ok) return;
@@ -1288,7 +1889,7 @@
     applyTheme();
     Object.keys(ringPrev).forEach((k) => delete ringPrev[k]);
     renderAll();
-    toast('Données réinitialisées', { icon: '🧹' });
+    openWizard(); // l'utilisateur saisit lui-même salaire, mises de côté, catégories
   }
 
   /* ======================================================================
@@ -1390,10 +1991,49 @@
         openAmountSheet({ title: 'Salaire mensuel', value: state.settings.salary, hint: 'Montant net perçu chaque mois',
           onSave: (v) => { state.settings.salary = v; } });
         break;
-      case 'edit-mom':
-        openAmountSheet({ title: 'Épargne maman', value: state.settings.mom, hint: 'Envoyé à maman chaque mois',
-          onSave: (v) => { state.settings.mom = v; } });
+      case 'exp-mode': setExpenseMode(el.dataset.v === 'in'); break;
+      case 'new-cat-inline': {
+        // Crée une catégorie sans perdre la dépense en cours, puis y revient
+        const saved = { ...draft };
+        Sheet.close();
+        setTimeout(() => openCategorySheet(null, {
+          after: (cat) => { if (cat) saved.catId = cat.id; openExpenseSheet({ restore: saved }); },
+        }), 320);
         break;
+      }
+      case 'add-income': {
+        const k = el.dataset.key || monthKeyOf();
+        const date = k === monthKeyOf() ? isoDate() : `${k}-${pad(daysInMonth(k))}`;
+        Sheet.close();
+        setTimeout(() => openExpenseSheet({ restore: { amount: '', catId: null, note: '', date, editingId: null, income: true } }), 320);
+        break;
+      }
+      case 'edit-month': openMonthSheet(el.dataset.key || monthKeyOf()); break;
+      case 'save-month': saveMonth(false); break;
+      case 'save-month-default': saveMonth(true); break;
+      case 'reset-month':
+        if (monthDraft) state.monthOverrides[monthDraft.key] = undefined;
+        save(); Sheet.close(); renderAll();
+        toast('Valeurs par défaut rétablies', { icon: '↩️' });
+        break;
+      case 'add-alloc': openAllocSheet(null); break;
+      case 'edit-alloc': openAllocSheet(el.dataset.id); break;
+      case 'alloc-emoji':
+        allocDraft.emoji = el.dataset.v; $('#alloc-preview').textContent = el.dataset.v;
+        $$('.emoji-opt').forEach((b) => b.classList.toggle('is-on', b === el));
+        break;
+      case 'alloc-suggest':
+        allocDraft.emoji = el.dataset.e; allocDraft.name = el.dataset.n;
+        $('#alloc-preview').textContent = el.dataset.e; $('#alloc-name').value = el.dataset.n;
+        $$('.emoji-opt').forEach((b) => b.classList.toggle('is-on', b.dataset.v === el.dataset.e));
+        $('#alloc-amount').focus();
+        break;
+      case 'save-alloc': saveAlloc(); break;
+      case 'delete-alloc': deleteAlloc(); break;
+      case 'setup': openWizard(); break;
+      case 'wiz-next': case 'wiz-back': case 'wiz-close': case 'wiz-example': case 'wkey':
+      case 'wiz-add-alloc': case 'wiz-del-alloc': case 'wcat-period': case 'wiz-add-cat':
+        wizardAction(a, el); break;
       case 'save-amount': {
         if (!draft || !draft.onSave) break;
         draft.onSave(Number(draft.amount) || 0);
@@ -1415,7 +2055,7 @@
       case 'cat-period': {
         catDraft.period = el.dataset.v;
         const seg = $('#cat-period');
-        const idx = { day: 0, week: 1, month: 2 }[el.dataset.v];
+        const idx = PERIOD_IDX[el.dataset.v];
         $('.seg-thumb', seg).style.transform = `translateX(${idx * 100}%)`;
         $$('button', seg).forEach((b) => b.classList.toggle('is-on', b === el));
         updateCatCalc();
@@ -1491,6 +2131,7 @@
     // Raccourcis clavier (test sur ordinateur)
     document.addEventListener('keydown', (e) => {
       if (Sheet.isOpen && e.key === 'Escape') Sheet.close();
+      if (wiz && !Sheet.isOpen) return;
       if (!draft || !Sheet.isOpen || e.target.matches('input')) return;
       if (/^\d$/.test(e.key)) pressKey(e.key);
       else if (e.key === 'Backspace') pressKey('back');
@@ -1508,6 +2149,8 @@
     scheduleMidnight();
 
     renderTab('home');
+    // Premier lancement (ou après réinitialisation) : assistant de configuration
+    if (!state.settings.setupDone) openWizard();
 
     // Demande un stockage persistant (réduit le risque d'effacement par iOS)
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

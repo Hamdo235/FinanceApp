@@ -19,21 +19,27 @@ Application web de gestion de budget personnel, pensée pour l'iPhone (cible : i
 
 ## Fonctionnalités
 
-- **Accueil** : « Reste ce mois » (montant animé), budget midi du jour + cagnotte, répartition du salaire (Maman / Banque / Dépensé / Restant), cartes catégorie avec anneaux (vert → orange à 80 % → rouge si dépassé), épargne cumulée, dernières dépenses
-- **Ajout rapide** (bouton **+**) : pavé numérique iOS, catégories en pastilles, raccourcis *Midi 1 000 F*, *Essence 2 000 F*, *Vidange 4 000 F*, note, date
-- **Historique** : groupé par jour (en-têtes collants), recherche, filtre par catégorie, navigation entre les mois ; **swipe gauche** sur une dépense → *Modifier* / *Supprimer* (swipe complet = suppression, avec « Annuler »)
-- **Mois** : graphique dépensé vs budget, puis une carte par mois (dépensé, budget, épargné, courbe cumulée, détail par catégorie)
-- **Réglages** : salaire, épargne maman, banque calculée automatiquement, catégories (nom, emoji, couleur, budget par jour / semaine / mois, raccourci, rappel), thème, verre allégé, animations réduites, retour haptique, rappels, export / import JSON, réinitialisation
+- **Assistant de configuration** au premier lancement et après une réinitialisation (ou depuis Réglages) : vous saisissez votre salaire, vos mises de côté (Maman, famille, tontine…) et activez vos catégories avec leur budget. Un bouton « Utiliser l'exemple » remplit la configuration d'origine.
+- **Accueil** : « Reste ce mois » (montant animé), budget midi du jour + cagnotte, répartition des revenus (mises de côté / Banque / Dépensé / Restant ; touchez la carte pour modifier les montants du mois), cartes catégorie avec anneaux (vert → orange à 80 % → rouge si dépassé), épargne cumulée, derniers mouvements
+- **Ajout rapide** (bouton **+**) : mode **Dépense** ou **Revenu en plus** (prime, cadeau…), pavé numérique iOS, catégories en pastilles, **« ＋ Nouvelle catégorie » sans quitter la saisie**, raccourcis, note, date
+- **Catégories libres** : budget par jour, semaine, mois, ou **« Libre »** (sans budget, simplement suivie ; comptée « hors budget » et prise sur la banque). Catégorie « Divers » pour tout le reste.
+- **Montants mois par mois** : salaire et mises de côté différents pour un mois précis, sans toucher aux valeurs par défaut (ou « Enregistrer aussi pour les mois suivants »)
+- **Historique** : groupé par jour (en-têtes collants), recherche, filtre par catégorie ou revenus, navigation entre les mois ; **swipe gauche** → *Modifier* / *Supprimer* (swipe complet = suppression, avec « Annuler »)
+- **Mois** : graphique dépensé vs budget, une carte par mois (dépensé, budget, épargné, courbe cumulée, détail par catégorie, bouton pour modifier les revenus de ce mois)
+- **Réglages** : montants du mois, salaire par défaut, mises de côté, catégories, thème, verre allégé, animations réduites, retour haptique, rappels, assistant, export / import JSON, réinitialisation
 
 ### Règles de calcul
 
 - Budget **journalier** = montant × nombre de jours du mois (1 000 F × 30 = 30 000 F)
 - Budget **hebdomadaire** = montant × 4 semaines (2 000 F × 4 = 8 000 F)
-- **Banque** = salaire − maman − total des budgets (150 000 − 50 000 − 52 000 = **48 000 F**)
-- **Épargne cumulée** = maman + banque, additionnées pour chaque mois depuis le début
-- Le 1er du mois, un **nouveau mois** est créé automatiquement avec la même configuration. Les mois passés gardent leur propre configuration ; modifier les réglages ne change que le mois en cours.
-- **Rappel vidange** : bannière après le 20 si aucune dépense « Vidange » ce mois
+- **Revenus du mois** = salaire du mois + revenus en plus
+- **Banque** = revenus − mises de côté − total des budgets (ex. 150 000 − 50 000 − 52 000 = **48 000 F**). Pendant le mois, les dépenses hors budget et les dépassements sont déduits de la banque.
+- **Épargne cumulée** = mises de côté + banque, additionnées pour chaque mois depuis le début
+- Le 1er du mois, un **nouveau mois** est créé automatiquement avec la configuration par défaut. Les mois passés gardent leur propre configuration.
+- **Rappel vidange** : bannière après le 20 si aucune dépense dans une catégorie avec rappel ce mois
 - **Rappel de sauvegarde** : bannière une fois par mois tant que vous n'avez pas exporté
+
+Les données d'une version précédente sont reprises automatiquement (l'ancienne « Épargne maman » devient la mise de côté « Maman »).
 
 ## Déployer gratuitement sur GitHub Pages
 
