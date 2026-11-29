@@ -3,7 +3,7 @@
    - navigation (HTML) : réseau d'abord, repli sur le cache (hors ligne)
    - fichiers statiques : cache d'abord, mise à jour en arrière-plan
    Pensez à incrémenter VERSION à chaque déploiement. */
-const VERSION = 'budget-v2.0.0';
+const VERSION = 'budget-v3.0.0';
 const SHELL = [
   './',
   './index.html',

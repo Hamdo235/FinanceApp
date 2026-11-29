@@ -37,10 +37,41 @@
   // Dates en heure locale (jamais toISOString qui passe en UTC)
   const pad = (n) => String(n).padStart(2, '0');
   const isoDate = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const monthKeyOf = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  const monthKeyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
   const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d || 1); };
   const daysInMonth = (key) => { const [y, m] = key.split('-').map(Number); return new Date(y, m, 0).getDate(); };
   const shiftMonth = (key, delta) => { const [y, m] = key.split('-').map(Number); return monthKeyOf(new Date(y, m - 1 + delta, 1)); };
+
+  /* --- Périodes de paie ---------------------------------------------------
+     Une « période » va du jour de paie au veille de la paie suivante.
+     Clé 'YYYY-MM' = mois où la paie est reçue. Jour de paie 1 = mois civil.
+     Ex. paie le 20 : '2026-11' = du 20 novembre au 19 décembre. */
+  const payDay = () => clamp(Math.round(Number(state.settings.payDay) || 1), 1, 28);
+  const DAY_MS = 864e5;
+  /** Clé de la période contenant la date. */
+  function keyOfDay(d) {
+    const m = d.getDate() < payDay() ? new Date(d.getFullYear(), d.getMonth() - 1, 1) : d;
+    return monthKeyOf(m);
+  }
+  const keyOfDate = (iso) => keyOfDay(parseISO(iso));
+  const curKey = () => keyOfDay(new Date());
+  const periodStart = (key) => { const [y, m] = key.split('-').map(Number); return new Date(y, m - 1, payDay()); };
+  /** Date de la paie suivante (fin exclusive de la période). */
+  const periodEnd = (key) => { const [y, m] = key.split('-').map(Number); return new Date(y, m, payDay()); };
+  const periodDays = (key) => Math.round((periodEnd(key) - periodStart(key)) / DAY_MS);
+  /** Index du jour dans la période (0 = jour de paie). */
+  const dayIndex = (key, d = new Date()) => Math.floor((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - periodStart(key)) / DAY_MS);
+  /** Nombre de jours d'une plage [from, to[ ; weekdays = lundi→vendredi seulement. */
+  function countDays(from, to, weekdays, skip) {
+    let n = 0;
+    for (let d = new Date(from); d < to; d.setDate(d.getDate() + 1)) {
+      const w = d.getDay();
+      if (weekdays && (w === 0 || w === 6)) continue;
+      if (skip && skip.has(isoDate(d))) continue;
+      n++;
+    }
+    return n;
+  }
 
   const fmtMonth = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' });
   const fmtMonthShort = new Intl.DateTimeFormat('fr-FR', { month: 'short' });
@@ -50,7 +81,12 @@
   const fmtTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
   const fmtFull = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
 
-  const monthLabel = (key) => fmtMonth.format(parseISO(key + '-01'));
+  /** Libellé d'une période : « novembre 2026 », ou « 20 nov. → 19 déc. » si la paie n'est pas le 1er. */
+  function monthLabel(key) {
+    if (payDay() === 1) return fmtMonth.format(parseISO(key + '-01'));
+    const end = new Date(periodEnd(key) - DAY_MS);
+    return `${fmtDayShort.format(periodStart(key))} → ${fmtDayShort.format(end)}`;
+  }
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
   function dayLabel(iso) {
@@ -120,6 +156,7 @@
     version: 2,
     settings: {
       setupDone: false,       // false → l'assistant de configuration s'ouvre
+      payDay: 1,              // jour de paie (1 = mois civil ; 20 = du 20 au 19)
       salary: 0,              // salaire mensuel par défaut
       allocations: [],        // mises de côté fixes : [{ id, name, emoji, amount }] (ex. Maman)
       theme: 'auto',          // auto | dark | light
@@ -135,6 +172,8 @@
     expenses: [],
     months: {},               // 'YYYY-MM' → instantané de la config du mois (mois passés)
     monthOverrides: {},       // 'YYYY-MM' → { salary, alloc: { id: montant } } (valeurs propres à un mois)
+    // Prévision « jusqu'à la paie » : solde compté, jours off, ajustements
+    forecast: { balance: null, balanceAt: 0, balanceDate: '', daysOff: [], adj: {}, adjFor: '', include: {} },
     meta: { lastBackup: 0, backupDismissed: '', createdAt: Date.now() },
   });
 
@@ -175,6 +214,7 @@
       expenses: Array.isArray(s.expenses) ? s.expenses.filter((e) => e && e.id && e.date && Number(e.amount) > 0) : [],
       months,
       monthOverrides: s.monthOverrides && typeof s.monthOverrides === 'object' ? s.monthOverrides : {},
+      forecast: { ...d.forecast, ...(s.forecast && typeof s.forecast === 'object' ? s.forecast : {}) },
       meta: { ...d.meta, ...(s.meta || {}) },
     };
   }
@@ -196,11 +236,16 @@
      3. CALCULS
      ====================================================================== */
 
+  /** Nombre de jours budgétés d'une catégorie journalière sur une période
+      (tous les jours, ou lundi→vendredi si `days: 'weekdays'`). */
+  const dayCount = (cat, key) => (cat.days === 'weekdays'
+    ? countDays(periodStart(key), periodEnd(key), true) : periodDays(key));
+
   /** Budget mensuel d'une catégorie pour un mois donné (0 = « sans budget »). */
   function catBudget(cat, key) {
     const a = Number(cat.amount) || 0;
     if (cat.period === 'none') return 0;
-    if (cat.period === 'day') return a * daysInMonth(key);
+    if (cat.period === 'day') return a * dayCount(cat, key);
     if (cat.period === 'week') return a * WEEKS_PER_MONTH;
     return a;
   }
@@ -216,14 +261,14 @@
   }
 
   const isIncome = (e) => e.kind === 'income';
-  const expensesOf = (key) => state.expenses.filter((e) => !isIncome(e) && e.date.startsWith(key));
-  const incomesOf = (key) => state.expenses.filter((e) => isIncome(e) && e.date.startsWith(key));
+  const expensesOf = (key) => state.expenses.filter((e) => !isIncome(e) && keyOfDate(e.date) === key);
+  const incomesOf = (key) => state.expenses.filter((e) => isIncome(e) && keyOfDate(e.date) === key);
   const sum = (arr) => arr.reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
   /** Config d'un mois : base (réglages pour le mois courant, instantané pour les
       mois passés) + valeurs propres au mois (salaire, mises de côté) + revenus en plus. */
   function monthConfig(key) {
-    const base = key === monthKeyOf() ? buildMonthConfig(key) : (state.months[key] || buildMonthConfig(key));
+    const base = key === curKey() ? buildMonthConfig(key) : (state.months[key] || buildMonthConfig(key));
     const ov = state.monthOverrides[key] || {};
     const allocations = (base.allocations || []).map((a) => ({
       ...a, amount: ov.alloc && ov.alloc[a.id] != null ? Number(ov.alloc[a.id]) : a.amount,
@@ -234,7 +279,7 @@
   }
 
   /** Crée automatiquement le mois courant (le 1er) avec la même config. Renvoie true si nouveau. */
-  function ensureMonth(key = monthKeyOf()) {
+  function ensureMonth(key = curKey()) {
     if (state.months[key]) return false;
     state.months[key] = buildMonthConfig(key);
     save();
@@ -243,7 +288,7 @@
 
   /** Après une modification des réglages : resynchronise l'instantané du mois courant. */
   function syncCurrentMonth() {
-    const key = monthKeyOf();
+    const key = curKey();
     state.months[key] = buildMonthConfig(key);
   }
 
@@ -273,7 +318,7 @@
       dépensés réservés), réel pour les mois terminés. */
   function bankActual(key, conf = monthConfig(key)) {
     const sp = spendSplit(key, conf);
-    if (key === monthKeyOf()) return bankOf(conf) - sp.outBudget - sp.over;
+    if (key === curKey()) return bankOf(conf) - sp.outBudget - sp.over;
     return conf.income - allocTotal(conf) - sp.total;
   }
 
@@ -288,10 +333,10 @@
 
   /** Liste des mois connus (du premier mois utilisé au mois courant). */
   function knownMonths() {
-    const cur = monthKeyOf();
+    const cur = curKey();
     let first = cur;
     for (const k of Object.keys(state.months)) if (k < first) first = k;
-    for (const e of state.expenses) { const k = e.date.slice(0, 7); if (k < first) first = k; }
+    for (const e of state.expenses) { const k = keyOfDate(e.date); if (k < first) first = k; }
     const out = [];
     for (let k = first; k <= cur; k = shiftMonth(k, 1)) out.push(k);
     return out;
@@ -316,7 +361,7 @@
     const start = new Date(d);
     const dow = (start.getDay() + 6) % 7; // lundi = 0
     start.setDate(start.getDate() - dow);
-    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1);
+    const monthStart = periodStart(keyOfDay(d)); // bornée au début de la période de paie
     const s = start < monthStart ? monthStart : start;
     return { from: isoDate(s), to: isoDate(d) };
   }
@@ -584,7 +629,7 @@
   };
 
   function expenseRow(e, { showDay = false } = {}) {
-    const key = e.date.slice(0, 7);
+    const key = keyOfDate(e.date);
     const inc = isIncome(e);
     const c = inc ? { name: e.note || 'Revenu en plus', emoji: '💰', color: '#30d158' } : findCat(e.catId, key);
     const note = inc ? 'Revenu en plus' : e.note;
@@ -606,6 +651,12 @@
     </div>`;
   }
 
+  /** Petit compteur − valeur + (data-action="<name>" data-d="±1"). */
+  const stepperHTML = (name, value, extra = '') => `<span class="stepper">
+      <button class="pressable" data-action="${name}" ${extra} data-d="-1" aria-label="Moins">−</button>
+      <b class="num">${value}</b>
+      <button class="pressable" data-action="${name}" ${extra} data-d="1" aria-label="Plus">＋</button></span>`;
+
   const chevron = '<svg class="chev" viewBox="0 0 8 14"><path d="M1 1l6 6-6 6"/></svg>';
   const closeIcon = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
@@ -614,7 +665,7 @@
      ====================================================================== */
   const ui = {
     tab: 'home',
-    histMonth: monthKeyOf(),
+    histMonth: curKey(),
     histQuery: '',
     histCat: null,
     dirty: { home: true, history: true, months: true, settings: true },
@@ -632,7 +683,7 @@
 
   /* ----------------------------- ACCUEIL ------------------------------ */
   function renderHome() {
-    const key = monthKeyOf();
+    const key = curKey();
     const now = new Date();
     const conf = monthConfig(key);
     const budget = totalBudget(conf);
@@ -641,12 +692,12 @@
     const spent = sp.inBudget;            // dépenses comptées dans les budgets
     const left = budget - spent;
     const ratio = budget ? spent / budget : 0;
-    const dim = daysInMonth(key);
-    const daysLeft = dim - now.getDate() + 1;
+    const dim = periodDays(key);
+    const daysLeft = dim - dayIndex(key);
     const bank = bankActual(key, conf);
 
-    $('#home-date').textContent = fmtDay.format(now);
-    $('#home-title').textContent = cap(fmtMonthOnly.format(now));
+    $('#home-date').textContent = fmtDay.format(now) + (payDay() > 1 ? ` · paie le ${fmtDayShort.format(periodEnd(key))}` : '');
+    $('#home-title').textContent = cap(fmtMonthOnly.format(periodStart(key)));
     $('#page-home .nav-title').textContent = cap(monthLabel(key));
 
     let i = 0;
@@ -671,6 +722,9 @@
       </div>
     </section>`;
 
+    /* --- Prévision jusqu'à la paie --- */
+    html += forecastCardHTML(R);
+
     /* --- Bannières --- */
     const banners = [];
     const overCats = conf.cats.filter((c) => c.budget > 0 && (spentMap[c.id] || 0) > c.budget);
@@ -683,7 +737,7 @@
       </div>`);
     }
     const oil = reminderCat();
-    if (state.settings.oilReminder && oil && now.getDate() > 20 && !(spentMap[oil.id] > 0)) {
+    if (state.settings.oilReminder && oil && dayIndex(key) >= dim - 10 && !(spentMap[oil.id] > 0)) {
       banners.push(`<div class="banner glass warn reveal" ${R()}>
         <div class="banner-icon">${esc(oil.emoji)}</div>
         <div class="banner-text"><b>Vidange pas encore faite</b><span>Aucune dépense « ${esc(oil.name)} » ce mois-ci</span></div>
@@ -708,7 +762,8 @@
       const todaySpent = sum(state.expenses.filter((e) => e.date === today && e.catId === dc.id));
       const daily = Number(dc.amount) || 0;
       const leftToday = daily - todaySpent;
-      const kitty = daily * now.getDate() - (spentMap[dc.id] || 0);
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      const kitty = daily * countDays(periodStart(key), tomorrow, dc.days === 'weekdays') - (spentMap[dc.id] || 0);
       html += `<section class="card glass reveal pressable" ${R()} data-action="quick-cat" data-cat="${esc(dc.id)}" role="button" aria-label="Ajouter une dépense ${esc(dc.name)}">
         <div class="today">
           <div class="today-ring ring-wrap" style="width:72px;height:72px">${ringSVG('today', daily ? todaySpent / daily : 0, 72, 9)}<div class="ring-emoji">${esc(dc.emoji)}</div></div>
@@ -733,7 +788,7 @@
     ];
     const totalParts = parts.reduce((t, p) => t + p.v, 0) || 1;
     html += `<section class="card glass reveal pressable" ${R()} data-action="edit-month" data-key="${key}" role="button" aria-label="Modifier les montants de ce mois">
-      <div class="row"><div class="card-label">Revenus de ${esc(fmtMonthOnly.format(now))}${conf.custom ? ' · modifiés' : ''}</div>
+      <div class="row"><div class="card-label">Revenus ${payDay() > 1 ? 'de la paie' : 'de ' + esc(fmtMonthOnly.format(now))}${conf.custom ? ' · modifiés' : ''}</div>
         <div class="card-label num">${fmt(conf.income)} <span class="edit-hint">Modifier</span></div></div>
       ${conf.extra > 0 ? `<div class="hero-sub" style="font-size:12px;margin-top:2px">Salaire ${fmt(conf.salary)} + revenus en plus ${fmt(conf.extra)}</div>` : ''}
       <div class="seg-bar" role="img" aria-label="${parts.map((p) => `${esc(p.label)} ${fmt(p.v)}`).join(', ')}">
@@ -759,7 +814,7 @@
         const w = sum(state.expenses.filter((e) => e.catId === c.id && e.date >= wk.from && e.date <= wk.to));
         extra = `<div class="cat-nums">Semaine : <b class="num">${fmtNum(w)}</b> / ${fmt(c.amount)}</div>`;
       } else if (c.period === 'day') {
-        extra = `<div class="cat-nums">${fmt(c.amount)} / jour × ${dim}</div>`;
+        extra = `<div class="cat-nums">${fmt(c.amount)} / jour × ${dayCount(c, key)}${c.days === 'weekdays' ? ' (lun–ven)' : ''}</div>`;
       }
       html += `<button class="cat-card glass pressable reveal ${cst === 'over' ? 'is-over' : ''}" ${R()} data-action="quick-cat" data-cat="${esc(c.id)}" aria-label="${esc(c.name)} : ${fmt(s)} sur ${fmt(c.budget)}">
         <div class="cat-card-top">
@@ -814,7 +869,7 @@
     const months = knownMonths();
     $('#history-month-label').textContent = monthLabel(key);
     $('[data-action="hist-prev"]').disabled = key <= months[0];
-    $('[data-action="hist-next"]').disabled = key >= monthKeyOf();
+    $('[data-action="hist-next"]').disabled = key >= curKey();
 
     // Filtres par catégorie (catégories du mois + catégories utilisées)
     const conf = monthConfig(key);
@@ -832,7 +887,7 @@
   function renderHistoryList() {
     const key = ui.histMonth;
     const q = ui.histQuery.trim().toLowerCase();
-    let list = state.expenses.filter((e) => e.date.startsWith(key));
+    let list = state.expenses.filter((e) => keyOfDate(e.date) === key);
     if (ui.histCat === '__income') list = list.filter(isIncome);
     else if (ui.histCat) list = list.filter((e) => e.catId === ui.histCat);
     if (q) {
@@ -868,7 +923,7 @@
   /* ------------------------------- MOIS ------------------------------- */
   function renderMonths() {
     const months = knownMonths();
-    const cur = monthKeyOf();
+    const cur = curKey();
     const root = $('#months-content');
     let i = 0;
     const R = () => `style="--i:${i++}"`;
@@ -910,10 +965,10 @@
       const spentMap = spentByCat(k);
 
       // Sparkline : dépenses cumulées jour par jour
-      const dim = daysInMonth(k);
-      const daysShown = isCur ? new Date().getDate() : dim;
+      const dim = periodDays(k);
+      const daysShown = isCur ? dayIndex(k) + 1 : dim;
       const perDay = new Array(dim).fill(0);
-      exps.forEach((e) => { perDay[Number(e.date.slice(8, 10)) - 1] += Number(e.amount); });
+      exps.forEach((e) => { perDay[clamp(dayIndex(k, parseISO(e.date)), 0, dim - 1)] += Number(e.amount); });
       let acc = 0;
       const cum = perDay.slice(0, daysShown).map((v) => (acc += v));
       const top = Math.max(budget, acc, 1);
@@ -964,7 +1019,7 @@
   /* ----------------------------- RÉGLAGES ----------------------------- */
   function renderSettings() {
     const s = state.settings;
-    const key = monthKeyOf();
+    const key = curKey();
     const conf = monthConfig(key);
     const budget = totalBudget(conf);
     const bank = bankOf(conf);
@@ -982,7 +1037,7 @@
       <div class="group-title">Ce mois-ci</div>
       <div class="group glass">
         <button class="cell" data-action="edit-month" data-key="${key}">${icon('linear-gradient(145deg,#ff9f0a,#ff6a00)', '🗓️')}
-          <span class="cell-text"><b>Montants de ${esc(fmtMonthOnly.format(new Date()))}</b><span>${conf.custom ? 'Personnalisés pour ce mois' : 'Salaire, mises de côté de ce mois'}</span></span>
+          <span class="cell-text"><b>Montants ${payDay() > 1 ? 'de cette paie' : 'de ' + esc(fmtMonthOnly.format(new Date()))}</b><span>${conf.custom ? 'Personnalisés pour ce mois' : 'Salaire, mises de côté de ce mois'}</span></span>
           <span class="cell-value num">${fmt(conf.income)}</span>${chevron}</button>
         <div class="cell computed">${icon('linear-gradient(145deg,#4f8ef5,#2f5fd6)', '🏦')}
           <span class="cell-text"><b>Banque</b><span>Calcul automatique</span></span><span class="cell-value num ${bank < 0 ? 'neg' : ''}">${fmt(bank)}</span></div>
@@ -993,7 +1048,11 @@
       <div class="group glass">
         <button class="cell" data-action="edit-salary">${icon('linear-gradient(145deg,#30d158,#0a9e3f)', '💰')}
           <span class="cell-text"><b>Salaire mensuel</b><span>Utilisé pour chaque nouveau mois</span></span><span class="cell-value num">${fmt(s.salary)}</span>${chevron}</button>
+        <div class="cell">${icon('linear-gradient(145deg,#64d2ff,#0a84ff)', '📅')}
+          <span class="cell-text"><b>Jour de paie</b><span>${payDay() === 1 ? 'Mois du 1er au 31' : `Période du ${payDay()} au ${payDay() - 1}`}</span></span>
+          ${stepperHTML('payday', payDay())}</div>
       </div>
+      <div class="group-foot">Les budgets et l’historique suivent ta paie : chaque période va du jour de paie à la veille de la paie suivante.</div>
 
       <div class="group-title">Mises de côté chaque mois</div>
       <div class="group glass">
@@ -1049,7 +1108,7 @@
       <div class="group glass" style="margin-top:14px">
         <button class="cell destructive no-icon" data-action="reset"><span class="cell-text" style="text-align:center"><b>Réinitialiser toutes les données</b></span></button>
       </div>
-      <div class="group-foot" style="text-align:center;padding-top:18px">Budget FCFA · v2.0<br>${state.expenses.length} dépense${state.expenses.length > 1 ? 's' : ''} enregistrée${state.expenses.length > 1 ? 's' : ''}</div>
+      <div class="group-foot" style="text-align:center;padding-top:18px">Budget FCFA · v3.0<br>${state.expenses.length} dépense${state.expenses.length > 1 ? 's' : ''} enregistrée${state.expenses.length > 1 ? 's' : ''}</div>
     `;
     const root = $('#settings-content');
     root.innerHTML = html;
@@ -1085,7 +1144,7 @@
 
     const quick = cats.filter((c) => c.quick && c.quick.amount);
     const allCats = [...cats];
-    if (draft.catId && !cats.find((c) => c.id === draft.catId)) allCats.push(findCat(draft.catId, draft.date.slice(0, 7)));
+    if (draft.catId && !cats.find((c) => c.id === draft.catId)) allCats.push(findCat(draft.catId, keyOfDate(draft.date)));
     const editing = !!draft.editingId;
 
     const html = `
@@ -1147,7 +1206,7 @@
     el.classList.toggle('pos', !!(draft.income && amt));
     if (bump && !reducedMotion()) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
     $$('#cat-pills .chip').forEach((c) => c.classList.toggle('is-on', c.dataset.cat === draft.catId));
-    const key = (draft.date || isoDate()).slice(0, 7);
+    const key = keyOfDate(draft.date || isoDate());
     const hint = $('#amt-hint');
     if (draft.income) {
       hint.innerHTML = `S’ajoute aux revenus de ${esc(monthLabel(key))}`;
@@ -1159,7 +1218,7 @@
     const c = conf.cats.find((x) => x.id === draft.catId);
     if (c && c.budget > 0) {
       let spent = spentByCat(key)[c.id] || 0;
-      if (draft.editingId) { const ex = state.expenses.find((e) => e.id === draft.editingId); if (ex && ex.catId === c.id && ex.date.startsWith(key)) spent -= ex.amount; }
+      if (draft.editingId) { const ex = state.expenses.find((e) => e.id === draft.editingId); if (ex && ex.catId === c.id && keyOfDate(ex.date) === key) spent -= ex.amount; }
       const rest = c.budget - spent - amt;
       hint.innerHTML = rest >= 0
         ? `${esc(c.name)} : <b class="num">${fmt(rest)}</b> restant après cette dépense`
@@ -1187,8 +1246,8 @@
     const income = !!draft.income;
     if (!(amount > 0) || (!income && !draft.catId)) { $('#amt').classList.add('shake'); return; }
     const date = draft.date || isoDate();
-    const key = date.slice(0, 7);
-    if (key !== monthKeyOf()) ensureMonth(key);
+    const key = keyOfDate(date);
+    if (key !== curKey()) ensureMonth(key);
     const wasEdit = !!draft.editingId;
     const fields = income
       ? { amount, kind: 'income', catId: null, note: draft.note.trim(), date }
@@ -1287,6 +1346,11 @@
           <span class="seg-thumb" style="width:calc((100% - 4px)/4);transform:translateX(${pIdx * 100}%)"></span>
           ${[['day', 'Jour'], ['week', 'Semaine'], ['month', 'Mois'], ['none', 'Libre']].map(([v, l]) => `<button class="${catDraft.period === v ? 'is-on' : ''}" data-action="cat-period" data-v="${v}">${l}</button>`).join('')}
         </div>
+        <div class="segmented ${catDraft.period === 'day' ? '' : 'hidden'}" id="cat-days">
+          <span class="seg-thumb" style="width:calc((100% - 4px)/2);transform:translateX(${catDraft.days === 'weekdays' ? 100 : 0}%)"></span>
+          <button class="${catDraft.days === 'weekdays' ? '' : 'is-on'}" data-action="cat-days" data-v="all">Tous les jours</button>
+          <button class="${catDraft.days === 'weekdays' ? 'is-on' : ''}" data-action="cat-days" data-v="weekdays">Lundi → vendredi</button>
+        </div>
         <label class="field ${catDraft.period === 'none' ? 'hidden' : ''}" id="cat-amount-field"><span class="muted" style="font-size:14px">Montant</span>
           <input id="cat-amount" class="amount-input num" type="text" inputmode="numeric" pattern="[0-9]*" value="${catDraft.amount || ''}" placeholder="0"><span class="muted">F</span></label>
         <div class="form-label" id="cat-calc"></div>
@@ -1330,14 +1394,15 @@
 
   function updateCatCalc() {
     if (!catDraft) return;
-    const key = monthKeyOf();
+    const key = curKey();
     const b = catBudget(catDraft, key);
     $('#cat-amount-field').classList.toggle('hidden', catDraft.period === 'none');
+    $('#cat-days').classList.toggle('hidden', catDraft.period !== 'day');
     if (catDraft.period === 'none' || !b) {
       $('#cat-calc').innerHTML = 'Sans budget : les dépenses sont suivies « hors budget » et prises sur la banque.';
       return;
     }
-    const t = { day: `${fmt(catDraft.amount)} × ${daysInMonth(key)} jours`, week: `${fmt(catDraft.amount)} × ${WEEKS_PER_MONTH} semaines`, month: 'Montant mensuel' }[catDraft.period];
+    const t = { day: `${fmt(catDraft.amount)} × ${dayCount(catDraft, key)} jours`, week: `${fmt(catDraft.amount)} × ${WEEKS_PER_MONTH} semaines`, month: 'Montant mensuel' }[catDraft.period];
     $('#cat-calc').innerHTML = `${t} = <b class="num" style="color:var(--text)">${fmt(b)}</b> ce mois`;
   }
 
@@ -1350,6 +1415,7 @@
       name, emoji: catDraft.emoji || '🧾', color: catDraft.color, period: catDraft.period,
       amount: catDraft.period === 'none' ? 0 : Number(catDraft.amount) || 0,
     };
+    if (cat.period === 'day' && catDraft.days === 'weekdays') cat.days = 'weekdays';
     if (catDraft.quick && catDraft.quick.amount > 0) cat.quick = { label: (catDraft.quick.label || name).trim(), amount: catDraft.quick.amount };
     if (catDraft.reminder) cat.reminder = true;
     const idx = state.categories.findIndex((c) => c.id === cat.id);
@@ -1366,7 +1432,7 @@
   async function deleteCategory() {
     if (!catDraft || !catDraft.id) return;
     const id = catDraft.id;
-    const n = expensesOf(monthKeyOf()).filter((e) => e.catId === id).length;
+    const n = expensesOf(curKey()).filter((e) => e.catId === id).length;
     const ok = await showAlert({
       title: `Supprimer « ${catDraft.name} » ?`,
       message: n ? `${n} dépense${n > 1 ? 's' : ''} de ce mois resteront dans l’historique.` : 'Cette action est définitive.',
@@ -1455,12 +1521,12 @@
 
   /** Config « de base » d'un mois, sans les valeurs propres au mois. */
   function baseConfig(key) {
-    return key === monthKeyOf() ? buildMonthConfig(key) : (state.months[key] || buildMonthConfig(key));
+    return key === curKey() ? buildMonthConfig(key) : (state.months[key] || buildMonthConfig(key));
   }
 
   function openMonthSheet(key) {
     const conf = monthConfig(key);
-    const isCur = key === monthKeyOf();
+    const isCur = key === curKey();
     monthDraft = { key, salary: conf.salary, alloc: Object.fromEntries(conf.allocations.map((a) => [a.id, a.amount])) };
     const incs = incomesOf(key);
     const html = `
@@ -1526,7 +1592,7 @@
       if (Object.keys(diff).length) ov.alloc = diff;
       if (Object.keys(ov).length) state.monthOverrides[key] = ov; else delete state.monthOverrides[key];
     }
-    if (key !== monthKeyOf()) ensureMonth(key);
+    if (key !== curKey()) ensureMonth(key);
     save(); haptic();
     Sheet.close(); renderAll();
     toast(asDefault ? 'Enregistré pour ce mois et les suivants ✓' : `Montants de ${monthLabel(key)} enregistrés ✓`, { icon: '🗓️' });
@@ -1558,6 +1624,7 @@
       step: 0,
       again,
       salary: again && s.salary ? String(s.salary) : '',
+      payDay: payDay(),
       allocs: again ? s.allocations.map((a) => ({ ...a })) : [{ id: 'mom', name: 'Maman', emoji: '💝', amount: 0 }],
       cats: wizCatsFrom(again),
     };
@@ -1587,7 +1654,7 @@
   }
 
   function wizBank() {
-    const key = monthKeyOf();
+    const key = curKey();
     const salary = Number(wiz.salary) || 0;
     const alloc = wiz.allocs.reduce((t, a) => t + (Number(a.amount) || 0), 0);
     const budget = wiz.cats.filter((c) => c.on).reduce((t, c) => t + catBudget(c, key), 0);
@@ -1600,7 +1667,7 @@
     const prevBody = $('.wiz-body', el);
     const scroll = keepScroll && prevBody ? prevBody.scrollTop : 0;
     const step = WIZ_STEPS[wiz.step];
-    const key = monthKeyOf();
+    const key = curKey();
     let body = '';
     let next = 'Continuer';
     let nextDisabled = false;
@@ -1621,6 +1688,7 @@
         <div class="numpad num">
           ${['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', 'back'].map((k) => `<button class="key ${k === '000' || k === 'back' ? 'alt' : ''}" data-action="wkey" data-k="${k}" aria-label="${k === 'back' ? 'Effacer' : k}">${k === 'back' ? '<svg viewBox="0 0 24 24"><path d="M9 5h10.5A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H9l-6-7z"/><path d="M12.5 9.5l5 5M17.5 9.5l-5 5"/></svg>' : k}</button>`).join('')}
         </div>`;
+      body += `<div class="wiz-payday glass"><span><b>Jour de paie</b><br><span class="muted">Le jour où tu reçois ton salaire</span></span>${stepperHTML('wiz-payday', wiz.payDay)}</div>`;
       nextDisabled = !(a > 0);
     } else if (step === 'allocs') {
       body = `<h2 class="wiz-title">Ce que tu mets de côté</h2>
@@ -1654,6 +1722,11 @@
                 <span class="seg-thumb" style="width:calc((100% - 4px)/4);transform:translateX(${(PERIOD_IDX[c.period] ?? 2) * 100}%)"></span>
                 ${periods.map(([v, l]) => `<button class="${c.period === v ? 'is-on' : ''}" data-action="wcat-period" data-i="${i}" data-v="${v}">${l}</button>`).join('')}
               </div>
+              ${c.period === 'day' ? `<div class="segmented seg-sm">
+                <span class="seg-thumb" style="width:calc((100% - 4px)/2);transform:translateX(${c.days === 'weekdays' ? 100 : 0}%)"></span>
+                <button class="${c.days === 'weekdays' ? '' : 'is-on'}" data-action="wcat-days" data-i="${i}" data-v="all">Tous les jours</button>
+                <button class="${c.days === 'weekdays' ? 'is-on' : ''}" data-action="wcat-days" data-i="${i}" data-v="weekdays">Lundi → vendredi</button>
+              </div>` : ''}
               ${c.period === 'none' ? '<div class="wiz-calc">Sans budget, juste suivi</div>' : `
               <div class="wiz-cat-amount">
                 <span class="field">${moneyInput(`data-wf="cat-amount" data-i="${i}" aria-label="Budget ${esc(c.name)}"`, c.amount)}<span class="muted">F</span></span>
@@ -1670,7 +1743,7 @@
       const r = wizBank();
       const on = wiz.cats.filter((c) => c.on);
       body = `<h2 class="wiz-title">Récapitulatif</h2>
-        <p class="wiz-sub">Voici ton mois de ${esc(fmtMonthOnly.format(new Date()))}. Tu pourras tout ajuster dans Réglages.</p>
+        <p class="wiz-sub">Voici ton mois (${esc(monthLabel(curKey()))}). Tu pourras tout ajuster dans Réglages.</p>
         <div class="recap glass">
           <div class="row"><span>💰 Salaire</span><b class="num">${fmt(r.salary)}</b></div>
           ${wiz.allocs.filter((a) => a.name.trim()).map((a) => `<div class="row"><span>${esc(a.emoji)} ${esc(a.name)}</span><b class="num">−${fmt(a.amount)}</b></div>`).join('')}
@@ -1701,7 +1774,7 @@
   function wizCalc(c, key) {
     const b = catBudget(c, key);
     if (!b) return 'Montant à saisir';
-    if (c.period === 'day') return `× ${daysInMonth(key)} jours = ${fmt(b)}`;
+    if (c.period === 'day') return `× ${dayCount(c, key)} jours = ${fmt(b)}`;
     if (c.period === 'week') return `× ${WEEKS_PER_MONTH} sem. = ${fmt(b)}`;
     return 'par mois';
   }
@@ -1717,7 +1790,7 @@
       case 'cat-amount': {
         wiz.cats[i].amount = liveMoney(t);
         const calc = $(`[data-calc="${i}"]`);
-        if (calc) calc.textContent = wizCalc(wiz.cats[i], monthKeyOf());
+        if (calc) calc.textContent = wizCalc(wiz.cats[i], curKey());
         break;
       }
       default: break;
@@ -1758,6 +1831,10 @@
         $('[data-action="wiz-next"]').disabled = !(n > 0);
         break;
       }
+      case 'wiz-payday':
+        wiz.payDay = clamp(wiz.payDay + Number(el.dataset.d), 1, 28);
+        $('.wiz-payday .stepper b').textContent = wiz.payDay;
+        break;
       case 'wiz-add-alloc':
         wiz.allocs.push({ id: 'a' + uid(), name: el.dataset.n, emoji: el.dataset.e, amount: 0 });
         renderWizard('fwd', true);
@@ -1767,6 +1844,11 @@
         }, 50);
         break;
       case 'wiz-del-alloc': wiz.allocs.splice(Number(el.dataset.i), 1); renderWizard('fwd', true); break;
+      case 'wcat-days': {
+        const c = wiz.cats[Number(el.dataset.i)];
+        c.days = el.dataset.v === 'weekdays' ? 'weekdays' : undefined;
+        haptic(); renderWizard('fwd', true); break;
+      }
       case 'wcat-period': {
         const c = wiz.cats[Number(el.dataset.i)];
         c.period = el.dataset.v;
@@ -1793,12 +1875,15 @@
       state.categories = EXAMPLE_CATEGORIES();
     } else {
       s.salary = Number(wiz.salary) || 0;
+      s.payDay = wiz.payDay;
+      ui.histMonth = curKey(); currentKey = curKey();
       s.allocations = wiz.allocs
         .filter((a) => a.name.trim())
         .map((a) => ({ id: a.id || 'a' + uid(), name: a.name.trim(), emoji: a.emoji || '💝', amount: Number(a.amount) || 0 }));
       state.categories = wiz.cats.filter((c) => c.on).map((c) => {
         const amount = c.period === 'none' ? 0 : Number(c.amount) || 0;
         const cat = { id: c.id, name: c.name, emoji: c.emoji, color: c.color, period: amount ? c.period : 'none', amount };
+        if (cat.period === 'day' && c.days === 'weekdays') cat.days = 'weekdays';
         if (c.quick && c.quick.amount) cat.quick = c.quick;
         else if (c.quickLabel && amount) cat.quick = { label: c.quickLabel, amount };
         if (c.reminder) cat.reminder = true;
@@ -1806,13 +1891,216 @@
       });
     }
     s.setupDone = true;
-    delete state.monthOverrides[monthKeyOf()];
+    delete state.monthOverrides[curKey()];
     syncCurrentMonth();
     save();
     closeWizard();
     Object.keys(ringPrev).forEach((k) => delete ringPrev[k]);
     renderAll();
     toast('Budget configuré ! 🎉', { icon: '✅', duration: 3000 });
+  }
+
+  /* ======================================================================
+     PRÉVISION « JUSQU'À LA PAIE »
+     Tu indiques ce que tu as en poche ; l'app retire ce que tu dépenses
+     ensuite, calcule ce qu'il te faut encore (midis, essence, vidange…)
+     jusqu'à la prochaine paie, et te dit si tu as de la marge.
+     ====================================================================== */
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const startOfToday = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); };
+
+  function computeForecast() {
+    const f = state.forecast;
+    const key = curKey();
+    const today = startOfToday();
+    const todayIso = isoDate(today);
+    const pay = periodEnd(key);
+    const payIso = isoDate(pay);
+    // Les ajustements manuels (− / +) ne valent que jusqu'à cette paie
+    if (f.adjFor !== payIso) { f.adj = {}; f.adjFor = payIso; }
+    const daysLeft = Math.round((pay - today) / DAY_MS);
+    const off = new Set((f.daysOff || []).filter((d) => d >= todayIso && d < payIso));
+    const conf = monthConfig(key);
+    const spent = spentByCat(key);
+    const catSpent = (id, from, to) => sum(state.expenses.filter((e) => !isIncome(e) && e.catId === id && e.date >= from && e.date <= to));
+
+    const lines = [];
+    for (const c of conf.cats) {
+      if (c.period === 'none' || !(Number(c.amount) > 0)) continue;
+      let auto = 0, unit = Number(c.amount), detail = '';
+      if (c.period === 'day') {
+        const weekdays = c.days === 'weekdays';
+        // Aujourd'hui ne compte plus si la dépense du jour est déjà notée
+        const doneToday = catSpent(c.id, todayIso, todayIso) > 0;
+        auto = countDays(doneToday ? addDays(today, 1) : today, pay, weekdays, off);
+        detail = (n) => `${n} jour${n > 1 ? 's' : ''}${weekdays ? ' (lun–ven)' : ''} × ${fmt(unit)}${off.size ? ` · ${off.size} jour${off.size > 1 ? 's' : ''} off` : ''}`;
+      } else if (c.period === 'week') {
+        const dow = today.getDay();
+        const inWeek = dow >= 1 && dow <= 5;
+        let n = inWeek ? 1 : 0;                       // semaine en cours (si on est en semaine)
+        for (let d = addDays(today, 1); d < pay; d = addDays(d, 1)) if (d.getDay() === 1) n++;
+        // Déjà payé : depuis lundi en semaine ; le week-end, un achat depuis vendredi vaut pour la semaine suivante
+        const since = inWeek ? addDays(today, -(dow - 1)) : addDays(today, dow === 6 ? -1 : -2);
+        n -= Math.floor(catSpent(c.id, isoDate(since), todayIso) / unit);
+        auto = Math.max(0, n);
+        detail = (k) => `${k} semaine${k > 1 ? 's' : ''} × ${fmt(unit)}`;
+      } else {
+        const s = spent[c.id] || 0;
+        if (c.reminder || /vidange/i.test(c.name)) {
+          auto = s > 0 ? 0 : 1;
+          detail = () => (s > 0 ? 'déjà faite ✓' : 'pas encore faite');
+        } else {
+          unit = Math.max(0, c.budget - s);
+          auto = unit > 0 ? 1 : 0;
+          detail = () => `reste du budget (${fmt(c.budget)})`;
+        }
+      }
+      const adjustable = c.period === 'day' || c.period === 'week';
+      const count = Math.max(0, auto + (adjustable ? (f.adj[c.id] || 0) : 0));
+      const defInclude = c.period !== 'month' || !!c.reminder || /vidange/i.test(c.name);
+      const include = f.include && f.include[c.id] != null ? !!f.include[c.id] : defInclude;
+      lines.push({ c, count, auto, unit, amount: count * unit, include, adjustable, detail: detail(count) });
+    }
+    const needs = lines.filter((l) => l.include).reduce((t, l) => t + l.amount, 0);
+
+    // Argent disponible : solde compté − dépenses notées depuis + revenus notés depuis
+    let available, since = null;
+    if (f.balance != null) {
+      const after = state.expenses.filter((e) => (e.createdAt || 0) >= (f.balanceAt || 0) && e.date >= (f.balanceDate || ''));
+      const out = sum(after.filter((e) => !isIncome(e)));
+      const inc = sum(after.filter(isIncome));
+      available = f.balance - out + inc;
+      since = { out, inc, date: f.balanceDate };
+    } else {
+      // Sans solde compté : ce qui reste de l'enveloppe des budgets
+      available = totalBudget(conf) - sum(expensesOf(key));
+    }
+    const margin = available - needs;
+    return { key, pay, daysLeft, lines, needs, available, since, margin, hasBalance: f.balance != null, off: [...off].sort() };
+  }
+
+  /** Carte d'accueil : résumé de la prévision. */
+  function forecastCardHTML(R) {
+    const fc = computeForecast();
+    const ok = fc.margin >= 0;
+    const perDay = fc.daysLeft > 0 ? Math.floor(fc.margin / fc.daysLeft) : 0;
+    return `<section class="card glass forecast reveal pressable ${ok ? 'is-ok' : 'is-ko'}" ${R()} data-action="forecast" role="button" aria-label="Prévision jusqu'à la paie">
+      <div class="row"><div class="card-label">Jusqu’à la paie · ${fc.daysLeft} jour${fc.daysLeft > 1 ? 's' : ''}</div><span class="edit-hint">Détails</span></div>
+      <div class="fc-verdict">${ok ? '✅' : '⚠️'} <span>${ok
+        ? `Tu tiens, marge de <b class="num pos">${fmt(fc.margin)}</b>`
+        : `Il te manque <b class="num neg">${fmt(-fc.margin)}</b>`}</span></div>
+      <div class="fc-grid">
+        <div><b class="num">${fmt(fc.available)}</b><span>${fc.hasBalance ? 'En poche' : 'Disponible (estimé)'}</span></div>
+        <div><b class="num">${fmt(fc.needs)}</b><span>À prévoir</span></div>
+        <div><b class="num ${ok ? 'pos' : 'neg'}">${ok ? '+' : '−'}${fmt(Math.abs(fc.margin))}</b><span>Marge</span></div>
+      </div>
+      ${fc.hasBalance ? (ok && perDay > 0 ? `<div class="hero-sub" style="font-size:13px;margin-top:8px">Soit <b class="num">${fmt(perDay)}</b> par jour en plus si besoin.</div>` : '')
+        : '<div class="hero-sub" style="font-size:13px;margin-top:8px">👉 Touche ici et indique combien tu as en poche pour un calcul exact.</div>'}
+    </section>`;
+  }
+
+  function openForecastSheet() {
+    Sheet.open(`<div id="fc"></div>`, { onClose: () => { ui.dirty.home = true; renderTab(ui.tab); } });
+    renderForecastSheet(true);
+  }
+
+  function renderForecastSheet(first) {
+    const root = $('#fc');
+    if (!root) return;
+    const fc = computeForecast();
+    const ok = fc.margin >= 0;
+    const f = state.forecast;
+    const payTxt = fmtDay.format(fc.pay);
+    root.innerHTML = `
+      <div class="sheet-head">
+        <button class="icon-btn pressable" data-action="sheet-close" aria-label="Fermer">${closeIcon}</button>
+        <h2>Jusqu’à la paie</h2><span class="spacer"></span>
+      </div>
+      <p class="sheet-intro">Paie le <b>${esc(payTxt)}</b> · encore <b>${fc.daysLeft} jour${fc.daysLeft > 1 ? 's' : ''}</b>${payDay() === 1 ? ' (change ton jour de paie dans Réglages)' : ''}.</p>
+
+      <div class="group-title" style="padding-top:0">1. Combien tu as en poche</div>
+      <div class="group glass">
+        <div class="cell">
+          <span class="cell-icon" style="background:linear-gradient(145deg,#30d158,#0a9e3f)">👛</span>
+          <span class="cell-text"><b>Argent disponible</b><span>${fc.hasBalance
+            ? `Compté le ${esc(fmtDayShort.format(parseISO(fc.since.date)))} : ${fmt(f.balance)}${fc.since.out ? ` · −${fmt(fc.since.out)} dépensé` : ''}${fc.since.inc ? ` · +${fmt(fc.since.inc)}` : ''}`
+            : 'Pas encore compté : estimation'}</span></span>
+          <b class="cell-value num" style="color:var(--text)">${fmt(fc.available)}</b>
+        </div>
+        <div class="cell">
+          <span class="cell-text"><b style="font-size:15px">${fc.hasBalance ? 'Recompter' : 'J’ai compté'}</b></span>
+          <span class="cell-input">${moneyInput('id="fc-balance" enterkeyhint="done"', 0)}<span class="muted">F</span></span>
+          <button class="btn btn-sm btn-primary pressable" data-action="fc-set-balance">OK</button>
+        </div>
+      </div>
+      <div class="group-foot">Ensuite, chaque dépense que tu notes est retirée automatiquement.</div>
+
+      <div class="group-title">2. Ce qu’il te faut encore</div>
+      <div class="group glass">
+        ${fc.lines.length ? fc.lines.map((l) => `<div class="cell fc-line ${l.include ? '' : 'is-off'}">
+          <input type="checkbox" class="switch switch-sm" data-fc-include="${esc(l.c.id)}" ${l.include ? 'checked' : ''} aria-label="Compter ${esc(l.c.name)}">
+          <span class="cell-text"><b>${esc(l.c.emoji)} ${esc(l.c.name)}</b><span>${esc(l.detail)}</span></span>
+          ${l.adjustable && l.include ? stepperHTML('fc-adj', l.count, `data-cat="${esc(l.c.id)}"`) : ''}
+          <b class="num fc-amt">${fmt(l.include ? l.amount : 0)}</b>
+        </div>`).join('') : '<div class="cell"><span class="cell-text"><span>Aucune catégorie avec budget.</span></span></div>'}
+      </div>
+      <div class="group-foot">Le compte se fait tout seul (jours restants, semaines, vidange pas encore faite). Corrige avec − / ＋ si besoin, ou décoche ce que tu ne veux pas compter.</div>
+
+      <div class="group-title">Jours sans midi (férié, congé…)</div>
+      <div class="group glass">
+        ${fc.off.length ? `<div class="cell"><div class="fc-offs">${fc.off.map((d) => `<button class="chip" data-action="fc-del-off" data-v="${d}">${esc(fmtDay.format(parseISO(d)))} ✕</button>`).join('')}</div></div>` : ''}
+        <div class="cell">
+          <label class="field date" style="flex:1"><input id="fc-off" type="date" min="${isoDate()}" max="${isoDate(addDays(fc.pay, -1))}" aria-label="Jour sans midi"></label>
+          <button class="btn btn-sm pressable" data-action="fc-add-off">Ajouter</button>
+        </div>
+      </div>
+
+      <div class="recap glass fc-result ${ok ? 'is-ok' : 'is-ko'}">
+        <div class="row"><span>En poche</span><b class="num">${fmt(fc.available)}</b></div>
+        <div class="row"><span>À prévoir</span><b class="num">−${fmt(fc.needs)}</b></div>
+        <div class="row total"><span>${ok ? '✅ Marge' : '⚠️ Il manque'}</span><b class="num ${ok ? 'pos' : 'neg'}">${fmt(Math.abs(fc.margin))}</b></div>
+        <div class="fc-msg">${ok
+          ? (fc.margin > 0 && fc.daysLeft > 0 ? `Tu tiens sans toucher à la banque. Tu peux te permettre environ <b class="num">${fmt(Math.floor(fc.margin / fc.daysLeft))}</b> par jour en plus.` : 'Tu tiens tout juste : aucune dépense en plus.')
+          : `Pour ne pas piocher dans la banque, il faut réduire de <b class="num">${fmt(-fc.margin)}</b> (≈ <b class="num">${fmt(Math.ceil(-fc.margin / Math.max(1, fc.daysLeft)))}</b> par jour).`}</div>
+      </div>`;
+    const inp = $('#fc-balance');
+    inp.addEventListener('input', () => liveMoney(inp));
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); forecastAction('fc-set-balance'); } });
+    if (first && !fc.hasBalance) setTimeout(() => inp.focus(), 450);
+  }
+
+  function forecastAction(a, el) {
+    const f = state.forecast;
+    switch (a) {
+      case 'fc-set-balance': {
+        const inp = $('#fc-balance');
+        const v = digitsOf(inp.value);
+        if (!inp.value.trim()) { inp.focus(); return; }
+        f.balance = v; f.balanceAt = Date.now(); f.balanceDate = isoDate();
+        inp.blur();
+        toast(`Solde enregistré : ${fmt(v)}`, { icon: '👛' });
+        break;
+      }
+      case 'fc-adj': {
+        const id = el.dataset.cat;
+        f.adj[id] = (f.adj[id] || 0) + Number(el.dataset.d);
+        break;
+      }
+      case 'fc-add-off': {
+        const v = $('#fc-off').value;
+        if (!v) { $('#fc-off').focus(); return; }
+        f.daysOff = [...new Set([...(f.daysOff || []), v])];
+        break;
+      }
+      case 'fc-del-off': f.daysOff = (f.daysOff || []).filter((d) => d !== el.dataset.v); break;
+      default: return;
+    }
+    // On oublie les jours off passés
+    f.daysOff = (f.daysOff || []).filter((d) => d >= isoDate());
+    save(); haptic();
+    const body = Sheet.body, top = body.scrollTop;
+    renderForecastSheet();
+    body.scrollTop = top;
   }
 
   /* ======================================================================
@@ -1959,7 +2247,7 @@
         openExpenseSheet({ catId: el.dataset.cat, amount: c && c.quick ? c.quick.amount : undefined });
         break;
       }
-      case 'goto-history': ui.histMonth = monthKeyOf(); ui.dirty.history = true; switchTab('history'); break;
+      case 'goto-history': ui.histMonth = curKey(); ui.dirty.history = true; switchTab('history'); break;
       case 'sheet-close': Sheet.close(); break;
       case 'key': pressKey(el.dataset.k); break;
       case 'pick-cat': draft.catId = el.dataset.cat; updateDraftUI(); break;
@@ -2002,13 +2290,13 @@
         break;
       }
       case 'add-income': {
-        const k = el.dataset.key || monthKeyOf();
-        const date = k === monthKeyOf() ? isoDate() : `${k}-${pad(daysInMonth(k))}`;
+        const k = el.dataset.key || curKey();
+        const date = k === curKey() ? isoDate() : isoDate(new Date(periodEnd(k) - DAY_MS));
         Sheet.close();
         setTimeout(() => openExpenseSheet({ restore: { amount: '', catId: null, note: '', date, editingId: null, income: true } }), 320);
         break;
       }
-      case 'edit-month': openMonthSheet(el.dataset.key || monthKeyOf()); break;
+      case 'edit-month': openMonthSheet(el.dataset.key || curKey()); break;
       case 'save-month': saveMonth(false); break;
       case 'save-month-default': saveMonth(true); break;
       case 'reset-month':
@@ -2031,8 +2319,17 @@
       case 'save-alloc': saveAlloc(); break;
       case 'delete-alloc': deleteAlloc(); break;
       case 'setup': openWizard(); break;
+      case 'forecast': openForecastSheet(); break;
+      case 'fc-set-balance': case 'fc-adj': case 'fc-add-off': case 'fc-del-off': forecastAction(a, el); break;
+      case 'payday': {
+        state.settings.payDay = clamp(payDay() + Number(el.dataset.d), 1, 28);
+        ensureMonth(curKey()); syncCurrentMonth();
+        ui.histMonth = curKey(); currentKey = curKey();
+        save(); haptic(); renderAll();
+        break;
+      }
       case 'wiz-next': case 'wiz-back': case 'wiz-close': case 'wiz-example': case 'wkey':
-      case 'wiz-add-alloc': case 'wiz-del-alloc': case 'wcat-period': case 'wiz-add-cat':
+      case 'wiz-add-alloc': case 'wiz-del-alloc': case 'wcat-period': case 'wiz-add-cat': case 'wiz-payday': case 'wcat-days':
         wizardAction(a, el); break;
       case 'save-amount': {
         if (!draft || !draft.onSave) break;
@@ -2061,6 +2358,14 @@
         updateCatCalc();
         break;
       }
+      case 'cat-days': {
+        catDraft.days = el.dataset.v;
+        const seg = $('#cat-days');
+        $('.seg-thumb', seg).style.transform = `translateX(${el.dataset.v === 'weekdays' ? 100 : 0}%)`;
+        $$('button', seg).forEach((b) => b.classList.toggle('is-on', b === el));
+        updateCatCalc();
+        break;
+      }
       case 'save-cat': saveCategory(); break;
       case 'delete-cat': deleteCategory(); break;
       case 'set-theme': {
@@ -2074,12 +2379,20 @@
       case 'export': exportData(); break;
       case 'import': $('#import-input').click(); break;
       case 'reset': resetData(); break;
-      case 'dismiss-backup': state.meta.backupDismissed = monthKeyOf(); save(); ui.dirty.home = true; renderTab('home'); break;
+      case 'dismiss-backup': state.meta.backupDismissed = curKey(); save(); ui.dirty.home = true; renderTab('home'); break;
       default: break;
     }
   }
 
   function onSettingToggle(e) {
+    const fcInc = e.target.closest('[data-fc-include]');
+    if (fcInc) {
+      state.forecast.include = { ...(state.forecast.include || {}), [fcInc.dataset.fcInclude]: fcInc.checked };
+      save(); haptic();
+      const body = Sheet.body, top = body.scrollTop;
+      renderForecastSheet(); body.scrollTop = top;
+      return;
+    }
     const input = e.target.closest('[data-setting]');
     if (!input) return;
     state.settings[input.dataset.setting] = input.checked;
@@ -2090,9 +2403,9 @@
   }
 
   /** Vérifie le changement de mois (au retour dans l'app, et à minuit). */
-  let currentKey = monthKeyOf();
+  let currentKey = curKey();
   function checkNewMonth() {
-    const key = monthKeyOf();
+    const key = curKey();
     const created = ensureMonth(key);
     if (key !== currentKey) {
       if (ui.histMonth === currentKey) ui.histMonth = key;

@@ -1488,3 +1488,62 @@ body.is-setup .fab { opacity: 0; pointer-events: none; }
 .wiz-cat-amount .field { width: 150px; flex: none; height: 42px; }
 .wiz-cat-amount .field input { text-align: right; }
 .wiz-calc { font-size: 13px; color: var(--text-2); }
+
+/* ==========================================================================
+   v3 — Période de paie & prévision « Jusqu'à la paie »
+   ========================================================================== */
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(120, 120, 128, 0.22);
+}
+.stepper button {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.stepper button:active { background: var(--glass-bg-press); }
+.stepper b { min-width: 24px; text-align: center; font-size: 15px; }
+
+.wiz-payday {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 12px 12px 16px;
+  border-radius: 20px;
+  margin-top: 4px;
+  font-size: 15px;
+}
+.wiz-payday .muted { font-size: 13px; }
+
+/* Carte d'accueil */
+.forecast.is-ok { border-color: rgba(48, 209, 88, 0.45); }
+.forecast.is-ko { border-color: rgba(255, 69, 58, 0.55); }
+.fc-verdict { display: flex; gap: 8px; align-items: baseline; font-size: 19px; font-weight: 600; margin: 8px 0 12px; }
+.fc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fc-grid b { display: block; font-size: 16px; font-weight: 600; }
+.fc-grid span { font-size: 12px; color: var(--text-2); }
+
+/* Sheet */
+.fc-line { gap: 10px; }
+.fc-line.is-off .cell-text, .fc-line.is-off .fc-amt { opacity: 0.45; }
+.fc-amt { min-width: 72px; text-align: right; font-size: 15px; }
+.switch.switch-sm { transform: scale(0.82); margin: 0 -4px; }
+.fc-offs { display: flex; flex-wrap: wrap; gap: 6px; }
+.fc-offs .chip { min-height: 34px; font-size: 13px; text-transform: capitalize; }
+.fc-result.is-ok { border-color: rgba(48, 209, 88, 0.5); }
+.fc-result.is-ko { border-color: rgba(255, 69, 58, 0.6); }
+.fc-msg { font-size: 14px; color: var(--text-2); line-height: 1.4; }
+.fc-msg b { color: var(--text); }
+.fc-line .cell-text b { white-space: normal; font-size: 15px; font-weight: 600; }
+.fc-line .stepper button { width: 30px; height: 30px; }
+.fc-line .stepper b { min-width: 20px; }

@@ -20,6 +20,8 @@ Application web de gestion de budget personnel, pensée pour l'iPhone (cible : i
 ## Fonctionnalités
 
 - **Assistant de configuration** au premier lancement et après une réinitialisation (ou depuis Réglages) : vous saisissez votre salaire, vos mises de côté (Maman, famille, tontine…) et activez vos catégories avec leur budget. Un bouton « Utiliser l'exemple » remplit la configuration d'origine.
+- **Jour de paie** (Réglages ou assistant) : si tu es payé le 20, chaque période va du 20 au 19 ; budgets, historique et mois suivent ta paie.
+- **Jusqu'à la paie** (carte sur l'accueil) : tu indiques ce que tu as en poche, l'app retire automatiquement chaque dépense notée ensuite, calcule ce qu'il te faut encore jusqu'à la paie (midis restants en tenant compte des jours lun–ven et des jours fériés/congés, semaines d'essence non payées, vidange pas encore faite…) et affiche ta **marge** ou ce qui **manque**. Chaque ligne se corrige avec − / ＋ ou se décoche.
 - **Accueil** : « Reste ce mois » (montant animé), budget midi du jour + cagnotte, répartition des revenus (mises de côté / Banque / Dépensé / Restant ; touchez la carte pour modifier les montants du mois), cartes catégorie avec anneaux (vert → orange à 80 % → rouge si dépassé), épargne cumulée, derniers mouvements
 - **Ajout rapide** (bouton **+**) : mode **Dépense** ou **Revenu en plus** (prime, cadeau…), pavé numérique iOS, catégories en pastilles, **« ＋ Nouvelle catégorie » sans quitter la saisie**, raccourcis, note, date
 - **Catégories libres** : budget par jour, semaine, mois, ou **« Libre »** (sans budget, simplement suivie ; comptée « hors budget » et prise sur la banque). Catégorie « Divers » pour tout le reste.
